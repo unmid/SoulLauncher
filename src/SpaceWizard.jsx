@@ -43,6 +43,9 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
   // OneClient (Modrinth client pack): resolves its own Minecraft version.
   const [oneVersions, setOneVersions] = useState([])
   const [oneVersion, setOneVersion] = useState(null)
+  // Soul Client: our own tuned build, one entry per supported Minecraft version.
+  const [soulVersions, setSoulVersions] = useState([])
+  const [soulVersion, setSoulVersion] = useState(null)
 
   // --- content + identity ---
   const [picked, setPicked] = useState([])
@@ -73,6 +76,13 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
     api.listInstalledVersions().then((v) => setInstalled(new Set(v))).catch(() => {})
     api.listCategories().then(setCategories).catch(() => {})
     if (existing) return
+    api.listSoulClients()
+      .then((list) => {
+        const sorted = [...(list || [])].sort((a, b) => compareVersions(b.mcVersion, a.mcVersion))
+        setSoulVersions(sorted)
+        if (sorted.length) setSoulVersion((cur) => cur || sorted[0].id)
+      })
+      .catch(() => setSoulVersions([]))
     api.listModpackMcVersions('oneclient-modpack')
       .then((list) => {
         setOneVersions(list)
@@ -82,7 +92,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!mcVersion || loader === 'vanilla' || loader === 'oneclient') {
+    if (!mcVersion || loader === 'vanilla' || loader === 'oneclient' || loader === 'soul') {
       setLoaderVersions([]); setLoaderVersion(null); setLoaderBusy(false); setLoaderFailed(false)
       return
     }
@@ -92,8 +102,13 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
     api.listLoaderVersions(loader, mcVersion)
       .then((list) => {
         if (cancelled) return
-        setLoaderVersions(list)
-        setLoaderVersion((cur) => (list.includes(cur) ? cur : list[0] || null))
+        // Editing must keep the Space's own loader build even when the list
+        // (Forge only lists recommended + latest) doesn't contain it —
+        // otherwise a simple rename silently switched Forge versions.
+        const keepExisting = (cur) => isEdit && cur && cur === existing.loaderVersion
+          && loader === existing.loader && mcVersion === existing.mcVersion
+        setLoaderVersions(keepExisting(loaderVersion) && !list.includes(loaderVersion) ? [loaderVersion, ...list] : list)
+        setLoaderVersion((cur) => (list.includes(cur) || keepExisting(cur) ? cur : list[0] || null))
         setLoaderFailed(list.length === 0)
         setLoaderBusy(false)
       })
@@ -121,20 +136,25 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
     return list.slice().sort((a, b) => Number(installed.has(b.id)) - Number(installed.has(a.id)))
   }, [versions, versionFilter, versionKind, installed])
 
-  const needLoaderVer = loader !== 'vanilla' && loader !== 'oneclient'
+  const needLoaderVer = loader !== 'vanilla' && loader !== 'oneclient' && loader !== 'soul'
   const effLoaderVersion = loaderVersion || manualLoader.trim() || null
   // "+ New category…" picked but not named yet — Create must not silently drop it.
   const newCatPending = categoryId === '__new__' && !newCatName.trim()
 
+  // Forge / NeoForge can't fall back to "latest" at launch time — they need
+  // an exact build, so don't let the wizard finish without one.
+  const needsExactLoader = (loader === 'forge' || loader === 'neoforge') && !effLoaderVersion && !loaderBusy
   const stepHint = [
     !mcVersion ? 'Pick a Minecraft version to continue' : '',
-    loader === 'oneclient' && !oneVersion ? 'Checking OneClient builds…' : '',
+    loader === 'oneclient' && !oneVersion ? 'Checking OneClient builds…'
+      : loader === 'soul' && !soulVersion ? 'Checking Soul Client builds…'
+      : needsExactLoader ? `Pick or type a ${loader === 'forge' ? 'Forge' : 'NeoForge'} version to continue` : '',
     '',
     !name.trim() ? 'Give your Space a name to finish' : newCatPending ? 'Name the new category, or pick “No category”' : '',
   ]
   const canNext =
     step === 0 ? !!mcVersion :
-    step === 1 ? !(loader === 'oneclient' && !oneVersion) :
+    step === 1 ? !(loader === 'oneclient' && !oneVersion) && !(loader === 'soul' && !soulVersion) && !needsExactLoader && !loaderBusy :
     step === 2 ? true :
     name.trim().length > 0 && !newCatPending
 
@@ -146,6 +166,14 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
     if (key === 'oneclient') {
       const v = oneVersion || oneVersions[0] || null
       if (v) { setOneVersion(v); setMcVersion(v) }
+    }
+    if (key === 'soul') {
+      const entry = soulVersions.find((v) => v.id === soulVersion) || soulVersions[0]
+      if (entry) {
+        setSoulVersion(entry.id)
+        setMcVersion(entry.mcVersion)
+        if (icon === 'crafting-table') setIcon('soul')
+      }
     }
   }
 
@@ -181,6 +209,21 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
           } catch (e) { notify(`Couldn't create the category: ${String(e).slice(0, 80)}`, 'error') }
         }
       }
+      if (loader === 'soul' && !isEdit) {
+        if (!soulVersion) throw new Error('Pick a Soul Client build first.')
+        setSaveMsg('Setting up Soul Client…')
+        const built = await api.installSoulClient(soulVersion)
+        try {
+          await api.updateSpace({ ...built, name: name.trim() || built.name, icon, color })
+          if (finalCategoryId) await api.setSpaceCategory(built.id, finalCategoryId)
+        } catch (e) {
+          notify(`Space created, but its look couldn't be applied: ${String(e).slice(0, 80)}`, 'error')
+        }
+        onSpaceCreated?.(built.id)
+        notify(`"${name.trim() || built.name}" is being set up — watch its card fill up`)
+        close()
+        return
+      }
       if (loader === 'oneclient' && !isEdit) {
         const target = oneVersion || mcVersion
         if (!target) throw new Error('Pick a OneClient build first.')
@@ -201,7 +244,11 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
       }
       if (isEdit) {
         await api.updateSpace({ ...existing, name: name.trim(), icon, color, mcVersion, loader, loaderVersion: loader === 'vanilla' ? null : effLoaderVersion, categoryId: finalCategoryId })
-        await api.setSpaceCategory(existing.id, finalCategoryId).catch(() => {})
+        // The backend owns category membership (it re-links shared files).
+        if ((existing.categoryId || null) !== finalCategoryId) {
+          await api.setSpaceCategory(existing.id, finalCategoryId)
+            .catch((e) => notify(`Saved, but the category didn't change: ${String(e).slice(0, 90)}`, 'error'))
+        }
         onSaved()
         notify('Space updated')
         close()
@@ -309,7 +356,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
           {step === 1 && (
             <div className="wizard-page">
               <div className="loader-grid">
-                {Object.entries(LOADER_META).filter(([key]) => key !== 'soul' && !(isEdit && key === 'oneclient')).map(([key, meta]) => {
+                {Object.entries(LOADER_META).filter(([key]) => !(isEdit && (key === 'oneclient' || key === 'soul'))).map(([key, meta]) => {
                   const Mark = LoaderMark[key] || LoaderMark.vanilla
                   return (
                     <button key={key} className={`loader-card ${loader === key ? 'selected' : ''}`} onClick={() => chooseLoader(key)} style={{ '--loader-color': LOADER_COLORS[key] || 'var(--accent)' }}>
@@ -322,6 +369,25 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
                   )
                 })}
               </div>
+              {loader === 'soul' && !isEdit && (
+                <div className="field" style={{ marginBottom: 0 }}>
+                  <label className="field-label">Soul Client for Minecraft</label>
+                  {soulVersions.length > 0 ? (
+                    <Dropdown
+                      value={soulVersion}
+                      onChange={(id) => {
+                        setSoulVersion(id)
+                        const entry = soulVersions.find((v) => v.id === id)
+                        if (entry) setMcVersion(entry.mcVersion)
+                      }}
+                      options={soulVersions.map((v, i) => ({ value: v.id, label: `Minecraft ${v.mcVersion}`, hint: i === 0 ? 'newest' : undefined }))}
+                    />
+                  ) : (
+                    <div className="loading-line"><span className="mini-spinner" /> Checking builds…</div>
+                  )}
+                  <div className="field-hint">Fabric, Sodium, Iris and 20+ performance mods, plus the Soul menu (Right Shift) and HUD (F6). Installs automatically.</div>
+                </div>
+              )}
               {loader === 'oneclient' && !isEdit && (
                 <div className="field" style={{ marginBottom: 0 }}>
                   <label className="field-label">OneClient for Minecraft</label>
@@ -377,7 +443,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
               )}
               <ModsBrowser
                 mcVersion={mcVersion}
-                loader={loader === 'oneclient' ? 'fabric' : loader}
+                loader={loader === 'oneclient' || loader === 'soul' ? 'fabric' : loader}
                 spacesModList={isEdit ? existing.mods : picked}
                 onPick={pick}
                 onUnpick={unpick}
@@ -465,4 +531,15 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
       </div>
     </div>
   )
+}
+
+// Numeric compare for Minecraft ids: 26.1.2 > 1.21.11 > 1.21.2.
+function compareVersions(a, b) {
+  const pa = String(a).split('.').map((x) => parseInt(x, 10) || 0)
+  const pb = String(b).split('.').map((x) => parseInt(x, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0)
+    if (d !== 0) return d
+  }
+  return 0
 }

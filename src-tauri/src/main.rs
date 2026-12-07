@@ -41,8 +41,14 @@ impl AppState {
     fn spaces(&self) -> Vec<spaces::Space> {
         spaces::load_spaces(&self.root)
     }
-    fn persist_spaces(&self, spaces: &[spaces::Space]) -> Result<(), String> {
-        spaces::save_spaces(&self.root, spaces)
+    fn modify_spaces<R>(&self, f: impl FnOnce(&mut Vec<spaces::Space>) -> Result<R, String>) -> Result<R, String> {
+        spaces::modify_spaces(&self.root, f)
+    }
+    fn modify_space<R>(&self, space_id: &str, f: impl FnOnce(&mut spaces::Space) -> Result<R, String>) -> Result<R, String> {
+        spaces::modify_space(&self.root, space_id, f)
+    }
+    fn is_running(&self, space_id: &str) -> bool {
+        self.running.lock().unwrap_or_else(|e| e.into_inner()).get(space_id).copied().unwrap_or(false)
     }
 }
 
@@ -96,6 +102,7 @@ async fn list_loader_versions(
 ) -> Result<Vec<String>, String> {
     match loader.as_str() {
         "fabric" => loaders::fabric_loader_versions(&state.http, &mc_version).await,
+        "legacyfabric" => loaders::legacy_fabric_loader_versions(&state.http, &mc_version).await,
         "quilt" => loaders::quilt_loader_versions(&state.http, &mc_version).await,
         "forge" => loaders::forge_versions(&state.http, &mc_version).await,
         "neoforge" => loaders::neoforge_versions(&state.http, &mc_version).await,
@@ -146,32 +153,52 @@ fn create_space(state: State<AppState>, mut space: spaces::Space) -> Result<spac
     if space.created_at == 0 {
         space.created_at = spaces::now_secs();
     }
-    let mut all = state.spaces();
-    all.push(space.clone());
-    state.persist_spaces(&all)?;
-    let _ = std::fs::create_dir_all(spaces::space_dir(&state.root, &space.id));
-    Ok(space)
+    // A brand-new Space starts clean whatever the caller sent.
+    space.installed_version_id = None;
+    space.last_played = None;
+    space.shortcut = None;
+    space.category_id = None;
+    space.mods.clear();
+    let created = space.clone();
+    state.modify_spaces(|all| {
+        all.push(space);
+        Ok(())
+    })?;
+    let _ = std::fs::create_dir_all(spaces::space_dir(&state.root, &created.id));
+    Ok(created)
 }
 
 #[tauri::command]
 fn update_space(state: State<AppState>, space: spaces::Space) -> Result<spaces::Space, String> {
-    let mut all = state.spaces();
-    let idx = all.iter().position(|s| s.id == space.id).ok_or("Space not found")?;
-    let old = &all[idx];
-    let mut next = space;
-    if old.mc_version != next.mc_version
-        || old.loader != next.loader
-        || old.loader_version != next.loader_version
-    {
-        next.installed_version_id = None;
-    } else {
-        next.installed_version_id = old.installed_version_id.clone();
+    if space.name.trim().is_empty() {
+        return Err("Give your Space a name".into());
     }
-    next.created_at = old.created_at;
-    next.last_played = old.last_played;
-    all[idx] = next.clone();
-    state.persist_spaces(&all)?;
-    Ok(next)
+    if !loaders::LOADER_KINDS.contains(&space.loader.as_str()) {
+        return Err("Unknown software type".into());
+    }
+    let id = space.id.clone();
+    state.modify_space(&id, |old| {
+        let mut next = space;
+        if old.mc_version != next.mc_version
+            || old.loader != next.loader
+            || old.loader_version != next.loader_version
+        {
+            next.installed_version_id = None;
+        } else {
+            next.installed_version_id = old.installed_version_id.clone();
+        }
+        next.created_at = old.created_at;
+        next.last_played = old.last_played;
+        // These are owned by their own commands. Taking them from the
+        // caller let an edit dialog opened earlier roll back mods installed
+        // since, and setting the category here skipped detaching the old
+        // category's shared-file links (set_space_category does that).
+        next.mods = std::mem::take(&mut old.mods);
+        next.shortcut = old.shortcut.take();
+        next.category_id = old.category_id.take();
+        *old = next.clone();
+        Ok(next)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -262,22 +289,22 @@ fn pin_space_shortcut(state: State<AppState>, space_id: String) -> Result<String
     run_hidden_powershell(&ps)?;
 
     // remember the exact path so a later unpin removes the right file
-    let mut all = state.spaces();
-    if let Some(slot) = all.iter_mut().find(|s| s.id == space_id) {
-        slot.shortcut = Some(lnk.to_string_lossy().to_string());
-        let _ = state.persist_spaces(&all);
+    let lnk_str = lnk.to_string_lossy().to_string();
+    let old = state.modify_space(&space_id, |s| Ok(s.shortcut.replace(lnk_str.clone())))?;
+    // Re-pinning after a rename must not leave the old shortcut behind.
+    if let Some(old) = old.filter(|o| *o != lnk_str) {
+        let _ = std::fs::remove_file(old);
     }
-    Ok(lnk.to_string_lossy().to_string())
+    Ok(lnk_str)
 }
 
 #[tauri::command]
 fn unpin_space_shortcut(state: State<AppState>, space_id: String) -> Result<(), String> {
-    let mut all = state.spaces();
-    let space = all
-        .iter_mut()
+    let space = state
+        .spaces()
+        .into_iter()
         .find(|s| s.id == space_id)
-        .ok_or("Space not found")?
-        .clone();
+        .ok_or("Space not found")?;
     // remove the recorded path first (it survives Space renames), then the
     // plain "Soul/Orbit - <name>" file an older build may have left behind.
     let mut removed = false;
@@ -297,10 +324,10 @@ fn unpin_space_shortcut(state: State<AppState>, space_id: String) -> Result<(), 
             }
         }
     }
-    if let Some(slot) = all.iter_mut().find(|s| s.id == space_id) {
-        slot.shortcut = None;
-    }
-    state.persist_spaces(&all)?;
+    state.modify_space(&space_id, |s| {
+        s.shortcut = None;
+        Ok(())
+    })?;
     icongen::remove_space_ico(&state.root, &space_id);
     Ok(())
 }
@@ -318,14 +345,18 @@ fn duplicate_space(state: State<AppState>, space_id: String) -> Result<spaces::S
 
 #[tauri::command]
 fn delete_space(state: State<AppState>, space_id: String, delete_files: bool) -> Result<(), String> {
-    let mut all = state.spaces();
+    if state.is_running(&space_id) {
+        return Err("Close Minecraft before deleting this Space".into());
+    }
     // A deleted Space must not leave a dead desktop shortcut / icon behind.
-    let shortcut = all
-        .iter()
-        .find(|s| s.id == space_id)
-        .and_then(|s| s.shortcut.clone());
-    all.retain(|s| s.id != space_id);
-    state.persist_spaces(&all)?;
+    let shortcut = state.modify_spaces(|all| {
+        let shortcut = all
+            .iter()
+            .find(|s| s.id == space_id)
+            .and_then(|s| s.shortcut.clone());
+        all.retain(|s| s.id != space_id);
+        Ok(shortcut)
+    })?;
     if let Some(path) = shortcut {
         let _ = std::fs::remove_file(path);
     }
@@ -379,9 +410,11 @@ fn import_space(state: State<AppState>, path: String) -> Result<spaces::Space, S
         category_id: None,
         shortcut: None,
     };
-    let mut all = state.spaces();
-    all.push(space.clone());
-    state.persist_spaces(&all)?;
+    let saved = space.clone();
+    state.modify_spaces(|all| {
+        all.push(saved);
+        Ok(())
+    })?;
     let _ = std::fs::create_dir_all(spaces::space_dir(&state.root, &space.id));
 
     if !export.mods.is_empty() {
@@ -394,12 +427,11 @@ fn import_space(state: State<AppState>, path: String) -> Result<spaces::Space, S
                 let source = if m.source.is_empty() { "modrinth".to_string() } else { m.source };
                 let kind = if m.kind.is_empty() { "mod".to_string() } else { m.kind };
                 if let Ok(installed) = content::install_content(&http, &root, &sid, &source, &kind, &m.project_id, &mc, &loader).await {
-                    let mut all = spaces::load_spaces(&root);
-                    if let Some(s) = all.iter_mut().find(|s| s.id == sid) {
+                    let _ = spaces::modify_space(&root, &sid, |s| {
                         s.mods.retain(|x| x.project_id != installed.project_id);
                         s.mods.push(installed);
-                        let _ = spaces::save_spaces(&root, &all);
-                    }
+                        Ok(())
+                    });
                 }
             }
         });
@@ -418,9 +450,11 @@ fn list_categories(state: State<AppState>) -> Vec<spaces::SpaceCategory> {
 #[tauri::command]
 fn create_category(state: State<AppState>, name: String) -> Result<spaces::SpaceCategory, String> {
     let cat = categories::new_category(&name)?;
-    let mut all = spaces::load_categories(&state.root);
-    all.push(cat.clone());
-    spaces::save_categories(&state.root, &all)?;
+    let saved = cat.clone();
+    spaces::modify_categories(&state.root, |all| {
+        all.push(saved);
+        Ok(())
+    })?;
     Ok(cat)
 }
 
@@ -431,27 +465,32 @@ fn rename_category(state: State<AppState>, category_id: String, name: String) ->
     if clean.is_empty() {
         return Err("Give the category a name".into());
     }
-    let mut all = spaces::load_categories(&state.root);
-    let slot = all.iter_mut().find(|c| c.id == category_id).ok_or("Category not found")?;
-    slot.name = clean;
-    spaces::save_categories(&state.root, &all)
+    spaces::modify_categories(&state.root, |all| {
+        let slot = all.iter_mut().find(|c| c.id == category_id).ok_or("Category not found")?;
+        slot.name = clean;
+        Ok(())
+    })
 }
 
 /// Delete a category. Spaces keep their files but lose the shared link.
 /// Symlinks are materialized to real copies first so no settings are lost.
 #[tauri::command]
 fn delete_category(state: State<AppState>, category_id: String) -> Result<(), String> {
-    let mut cats = spaces::load_categories(&state.root);
-    cats.retain(|c| c.id != category_id);
-    spaces::save_categories(&state.root, &cats)?;
-    let mut all = state.spaces();
-    for s in all.iter_mut() {
-        if s.category_id.as_deref() == Some(&category_id) {
-            let _ = categories::detach_space(&state.root, &s.id);
-            s.category_id = None;
+    // Members first: their shared links become real copies so nobody
+    // loses settings, then the category itself goes.
+    state.modify_spaces(|all| {
+        for s in all.iter_mut() {
+            if s.category_id.as_deref() == Some(&category_id) {
+                categories::detach_space(&state.root, &s.id)?;
+                s.category_id = None;
+            }
         }
-    }
-    state.persist_spaces(&all)?;
+        Ok(())
+    })?;
+    spaces::modify_categories(&state.root, |cats| {
+        cats.retain(|c| c.id != category_id);
+        Ok(())
+    })?;
     categories::remove_shared(&state.root, &category_id);
     Ok(())
 }
@@ -468,26 +507,24 @@ fn set_space_category(state: State<AppState>, space_id: String, category_id: Opt
         }
     }
     let clean = category_id.filter(|c| !c.trim().is_empty());
-    let mut all = state.spaces();
-    // Leaving OR switching categories must materialize the shared symlinks
-    // first, otherwise the seeder refuses to read a symlinked file and the
-    // Space would silently lose its settings/servers on the way in.
-    let moving = {
-        let cur = all.iter().find(|s| s.id == space_id).ok_or("Space not found")?;
-        let cur_cat = cur.category_id.clone();
-        cur_cat.is_some() && cur_cat.as_deref() != clean.as_deref()
-    };
-    if moving {
-        categories::detach_space(&state.root, &space_id)?;
+    if state.is_running(&space_id) {
+        return Err("Close Minecraft before moving this Space".into());
     }
-    let space = all.iter_mut().find(|s| s.id == space_id).ok_or("Space not found")?;
-    space.category_id = clean;
-    let space = space.clone();
-    if space.category_id.is_some() {
-        categories::ensure_category_links(&state.root, &space)?;
-    }
-    state.persist_spaces(&all)?;
-    Ok(space)
+    let root = state.root.clone();
+    state.modify_space(&space_id, |space| {
+        // Leaving OR switching categories must materialize the shared symlinks
+        // first, otherwise the seeder refuses to read a symlinked file and the
+        // Space would silently lose its settings/servers on the way in.
+        let moving = space.category_id.is_some() && space.category_id.as_deref() != clean.as_deref();
+        if moving {
+            categories::detach_space(&root, &space_id)?;
+        }
+        space.category_id = clean;
+        if space.category_id.is_some() {
+            categories::ensure_category_links(&root, space)?;
+        }
+        Ok(space.clone())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -620,16 +657,16 @@ async fn install_content(
     kind: String,
     project_id: String,
 ) -> Result<spaces::Space, String> {
-    let mut all = state.spaces();
-    let space = all
-        .iter_mut()
-        .find(|s| s.id == space_id)
-        .ok_or("Space not found")?;
-    let stored_id = format!("{source}:{project_id}");
-    let previous: Vec<spaces::SpaceMod> = space.mods.iter()
-        .filter(|m| m.project_id == stored_id || (!m.project_id.contains(':') && m.project_id == project_id))
-        .cloned()
-        .collect();
+    if !["mod", "resourcepack", "shader", "datapack"].contains(&kind.as_str()) {
+        return Err("Unsupported content type".into());
+    }
+    let (mc_version, loader) = {
+        let all = state.spaces();
+        let space = all.iter().find(|s| s.id == space_id).ok_or("Space not found")?;
+        (space.mc_version.clone(), space.loader.clone())
+    };
+    // The download runs without holding any Space data: the list is re-read
+    // afterwards, so installs running side by side all land.
     let installed = content::install_content(
         &state.http,
         &state.root,
@@ -637,22 +674,25 @@ async fn install_content(
         &source,
         &kind,
         &project_id,
-        &space.mc_version.clone(),
-        &space.loader.clone(),
+        &mc_version,
+        &loader,
     )
     .await?;
-    // An update can change filename. Remove the superseded file so both builds
-    // cannot load together and destabilize Minecraft.
-    for old in &previous {
-        if old.file_name != installed.file_name || old.kind != installed.kind {
-            let _ = content::remove_content_file(&state.root, &space_id, &old.kind, old.world.as_deref(), &old.file_name);
+    let stored_id = format!("{source}:{project_id}");
+    let root = state.root.clone();
+    state.modify_space(&space_id, |space| {
+        let same = |m: &spaces::SpaceMod| m.project_id == stored_id || (!m.project_id.contains(':') && m.project_id == project_id);
+        // An update can change filename. Remove the superseded file so both builds
+        // cannot load together and destabilize Minecraft.
+        for old in space.mods.iter().filter(|m| same(m)) {
+            if old.file_name != installed.file_name || old.kind != installed.kind || old.world.is_some() {
+                let _ = content::remove_content_file(&root, &space_id, &old.kind, old.world.as_deref(), &old.file_name);
+            }
         }
-    }
-    space.mods.retain(|m| m.project_id != installed.project_id && !(!m.project_id.contains(':') && m.project_id == project_id));
-    space.mods.push(installed);
-    let space = space.clone();
-    state.persist_spaces(&all)?;
-    Ok(space)
+        space.mods.retain(|m| !same(m));
+        space.mods.push(installed);
+        Ok(space.clone())
+    })
 }
 
 #[tauri::command]
@@ -660,17 +700,19 @@ fn reconcile_content(
     state: State<AppState>,
     space_id: String,
 ) -> Result<spaces::Space, String> {
-    let mut all = state.spaces();
-    let space = all.iter_mut().find(|s| s.id == space_id).ok_or("Space not found")?;
-    let original_len = space.mods.len();
-    space.mods.retain(|m| {
+    let all = state.spaces();
+    let current = all.iter().find(|s| s.id == space_id).ok_or("Space not found")?;
+    let exists = |m: &spaces::SpaceMod| {
         content::content_file_exists(&state.root, &space_id, &m.kind, m.world.as_deref(), &m.file_name)
-    });
-    let space = space.clone();
-    if space.mods.len() != original_len {
-        state.persist_spaces(&all)?;
+    };
+    // Only write when something actually vanished (this runs on every view).
+    if current.mods.iter().all(|m| exists(m)) {
+        return Ok(current.clone());
     }
-    Ok(space)
+    state.modify_space(&space_id, |space| {
+        space.mods.retain(|m| exists(m));
+        Ok(space.clone())
+    })
 }
 
 #[tauri::command]
@@ -682,19 +724,17 @@ fn remove_content(
     // Stored ids carry a "source:" prefix; callers may pass either form.
     let bare = project_id.rsplit(':').next().unwrap_or(&project_id);
     let matches = |stored: &str| stored == project_id || stored.rsplit(':').next() == Some(bare);
-    let mut all = state.spaces();
-    let space = all
-        .iter_mut()
-        .find(|s| s.id == space_id)
-        .ok_or("Space not found")?;
-    if let Some(m) = space.mods.iter().find(|m| matches(&m.project_id)) {
-        let (file, kind, world) = (m.file_name.clone(), m.kind.clone(), m.world.clone());
-        let _ = content::remove_content_file(&state.root, &space_id, &kind, world.as_deref(), &file);
-    }
-    space.mods.retain(|m| !matches(&m.project_id));
-    let space = space.clone();
-    state.persist_spaces(&all)?;
-    Ok(space)
+    let root = state.root.clone();
+    state.modify_space(&space_id, |space| {
+        // Every matching record goes (a datapack can sit in several worlds),
+        // and so does every file behind them.
+        for m in space.mods.iter().filter(|m| matches(&m.project_id)) {
+            content::remove_content_file(&root, &space_id, &m.kind, m.world.as_deref(), &m.file_name)
+                .map_err(|e| format!("Couldn't delete {}. Is Minecraft still running? ({e})", m.file_name))?;
+        }
+        space.mods.retain(|m| !matches(&m.project_id));
+        Ok(space.clone())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -774,11 +814,35 @@ fn add_offline_account(state: State<AppState>, name: String) -> Result<accounts:
 
 #[tauri::command]
 async fn login_microsoft(state: State<'_, AppState>) -> Result<accounts::Account, String> {
-    let acc = accounts::ms_login(&state.http).await?;
-    let mut all = accounts::load_accounts(&state.root);
-    all.push(acc.clone());
-    accounts::save_accounts(&state.root, &all)?;
-    let mut settings = state.settings.lock().unwrap();
+    let mut acc = accounts::ms_login(&state.http).await?;
+    // Signing in again with the same Minecraft profile replaces the old
+    // entry (and its stale credential) instead of adding a duplicate.
+    let fresh_id = acc.id.clone();
+    let key = acc.uuid.replace('-', "").to_lowercase();
+    let old_ids = accounts::modify_accounts(&state.root, |all| {
+        let old_ids: Vec<String> = all
+            .iter()
+            .filter(|a| a.kind == "microsoft" && a.uuid.replace('-', "").to_lowercase() == key)
+            .map(|a| a.id.clone())
+            .collect();
+        if let Some(keep) = old_ids.first() {
+            acc.id = keep.clone();
+        }
+        all.retain(|a| !old_ids.contains(&a.id));
+        all.push(acc.clone());
+        Ok(old_ids)
+    })?;
+    if acc.id != fresh_id {
+        // The new refresh token was stored under the fresh id; move it.
+        if let Some(rt) = accounts::load_refresh_token(&fresh_id) {
+            accounts::store_refresh_token(&acc.id, &rt);
+        }
+        accounts::delete_refresh_token(&fresh_id);
+    }
+    for id in old_ids.iter().filter(|id| **id != acc.id) {
+        accounts::delete_refresh_token(id);
+    }
+    let mut settings = state.settings.lock().unwrap_or_else(|e| e.into_inner());
     settings.active_account_id = Some(acc.id.clone());
     let _ = store::save_settings(&state.root, &settings);
     Ok(acc)
@@ -786,11 +850,12 @@ async fn login_microsoft(state: State<'_, AppState>) -> Result<accounts::Account
 
 #[tauri::command]
 fn remove_account(state: State<AppState>, account_id: String) -> Result<(), String> {
-    let mut all = accounts::load_accounts(&state.root);
-    all.retain(|a| a.id != account_id);
-    accounts::save_accounts(&state.root, &all)?;
+    let all = accounts::modify_accounts(&state.root, |all| {
+        all.retain(|a| a.id != account_id);
+        Ok(all.clone())
+    })?;
     accounts::delete_refresh_token(&account_id);
-    let mut settings = state.settings.lock().unwrap();
+    let mut settings = state.settings.lock().unwrap_or_else(|e| e.into_inner());
     if settings.active_account_id.as_deref() == Some(&account_id) {
         settings.active_account_id = all.first().map(|a| a.id.clone());
         let _ = store::save_settings(&state.root, &settings);
@@ -829,11 +894,7 @@ async fn validate_account(state: State<'_, AppState>, account_id: String) -> Res
     }
     match accounts::ms_refresh(&state.http, acc).await {
         Ok(updated) => {
-            let mut all = accounts::load_accounts(&state.root);
-            if let Some(slot) = all.iter_mut().find(|a| a.id == updated.id) {
-                *slot = updated.clone();
-                let _ = accounts::save_accounts(&state.root, &all);
-            }
+            accounts::store_account(&state.root, &updated);
             Ok(AccountStatus { ok: true, needs_sign_in: false, message: String::new() })
         }
         Err(e) => Ok(AccountStatus { ok: false, needs_sign_in: true, message: e }),
@@ -855,13 +916,7 @@ async fn fresh_mc_token(state: &State<'_, AppState>, account_id: &str) -> Result
         return Err("Skins and capes need a Microsoft account".into());
     }
     let updated = accounts::ms_refresh(&state.http, &acc).await?;
-    {
-        let mut all = accounts::load_accounts(&state.root);
-        if let Some(slot) = all.iter_mut().find(|a| a.id == updated.id) {
-            *slot = updated.clone();
-            let _ = accounts::save_accounts(&state.root, &all);
-        }
-    }
+    accounts::store_account(&state.root, &updated);
     let token = updated
         .access_token
         .clone()
@@ -1139,10 +1194,11 @@ async fn install_modpack(
         space.loader_version = None;
     }
 
-    let mut all = state.spaces();
-    all.push(space.clone());
-    state.persist_spaces(&all)?;
-    drop(all);
+    let saved = space.clone();
+    state.modify_spaces(|all| {
+        all.push(saved);
+        Ok(())
+    })?;
 
     spawn_pack_install(app, state.inner().clone_state(), space.clone(), plan, detected_source.to_string(), temp_path);
     Ok(space)
@@ -1155,10 +1211,12 @@ async fn import_modpack_file(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<spaces::Space, String> {
-    let bytes = std::fs::read(&path).map_err(|e| format!("Can't read the file: {e}"))?;
-    if bytes.len() > 1024 * 1024 * 1024 {
+    // Check the size BEFORE loading it all into memory.
+    let len = std::fs::metadata(&path).map_err(|e| format!("Can't read the file: {e}"))?.len();
+    if len > 1024 * 1024 * 1024 {
         return Err("That file is way too big to be a modpack".into());
     }
+    let bytes = std::fs::read(&path).map_err(|e| format!("Can't read the file: {e}"))?;
     let (plan, detected_source) = plan_from_archive(&bytes).await?;
     let temp_path = state.root.join("cache").join("packs").join(format!("{}.pack", uuid::Uuid::new_v4()));
     let _ = std::fs::create_dir_all(temp_path.parent().unwrap());
@@ -1185,9 +1243,11 @@ async fn import_modpack_file(
         space.loader_version = None;
     }
 
-    let mut all = state.spaces();
-    all.push(space.clone());
-    state.persist_spaces(&all)?;
+    let saved = space.clone();
+    state.modify_spaces(|all| {
+        all.push(saved);
+        Ok(())
+    })?;
 
     spawn_pack_install(app, state.inner().clone_state(), space.clone(), plan, detected_source.to_string(), temp_path);
     Ok(space)
@@ -1250,11 +1310,10 @@ fn spawn_pack_install(
             Ok(()) => {
                 let records = modpack::records_for_plan(&plan);
                 let count = records.len();
-                let mut all = spaces::load_spaces(&bg.root);
-                if let Some(slot) = all.iter_mut().find(|s| s.id == space.id) {
+                let _ = spaces::modify_space(&bg.root, &space.id, |slot| {
                     slot.mods.extend(records);
-                    let _ = spaces::save_spaces(&bg.root, &all);
-                }
+                    Ok(())
+                });
                 record_log(&app, &bg.root, "info", "modpack", &format!("Pack '{label}' ready ({count} items)"));
                 let _ = app.emit(
                     "space-progress",
@@ -1305,9 +1364,11 @@ fn import_content_files(
     kind: Option<String>,
     world: Option<String>,
 ) -> Result<spaces::Space, String> {
-    let mut all = state.spaces();
-    let space = all.iter_mut().find(|s| s.id == space_id).ok_or("Space not found")?;
-
+    if !state.spaces().iter().any(|s| s.id == space_id) {
+        return Err("Space not found".into());
+    }
+    let world = world.filter(|w| !w.trim().is_empty());
+    let mut records: Vec<spaces::SpaceMod> = Vec::new();
     for raw in &paths {
         let src = PathBuf::from(raw);
         let file_name = src
@@ -1317,16 +1378,20 @@ fn import_content_files(
         if file_name.contains("..") || file_name.contains('/') || file_name.contains('\\') {
             return Err("Bad file name".into());
         }
+        if !src.is_file() {
+            return Err(format!("{file_name} isn't a file"));
+        }
         let resolved_kind = kind.clone().unwrap_or_else(|| modpack::sniff_kind(&src).to_string());
         if !["mod", "resourcepack", "shader", "datapack"].contains(&resolved_kind.as_str()) {
             return Err("Unsupported file type".into());
         }
 
-        let dir = content::content_dir(&state.root, &space_id, &resolved_kind, world.as_deref());
+        let target_world = if resolved_kind == "datapack" { world.clone() } else { None };
+        let dir = content::content_dir(&state.root, &space_id, &resolved_kind, target_world.as_deref());
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::copy(&src, dir.join(&file_name)).map_err(|e| format!("Couldn't copy {file_name}: {e}"))?;
 
-        let title = file_name.trim_end_matches(".jar").trim_end_matches(".zip").to_string();
+        let title = file_name.strip_suffix(".jar").or_else(|| file_name.strip_suffix(".zip")).unwrap_or(&file_name).to_string();
         let record = spaces::SpaceMod {
             project_id: format!("local:{file_name}"),
             title,
@@ -1334,15 +1399,18 @@ fn import_content_files(
             version_number: String::new(),
             file_name: file_name.clone(),
             kind: resolved_kind,
-            world: world.clone(),
+            world: target_world,
         };
-        space.mods.retain(|m| !(m.project_id == record.project_id && m.world == record.world));
-        space.mods.push(record);
+        records.push(record);
     }
 
-    let space = space.clone();
-    state.persist_spaces(&all)?;
-    Ok(space)
+    state.modify_space(&space_id, |space| {
+        for record in records {
+            space.mods.retain(|m| !(m.project_id == record.project_id && m.world == record.world));
+            space.mods.push(record);
+        }
+        Ok(space.clone())
+    })
 }
 
 /// Move a library datapack into a world (`Some(world)`), or back to the
@@ -1354,29 +1422,41 @@ fn assign_datapack(
     project_id: String,
     world: Option<String>,
 ) -> Result<spaces::Space, String> {
-    let bare = project_id.rsplit(':').next().unwrap_or(&project_id);
-    let mut all = state.spaces();
-    let space = all.iter_mut().find(|s| s.id == space_id).ok_or("Space not found")?;
+    let bare = project_id.rsplit(':').next().unwrap_or(&project_id).to_string();
+    let world = world.filter(|w| !w.trim().is_empty());
+    let root = state.root.clone();
+    state.modify_space(&space_id, |space| {
+        let record = space
+            .mods
+            .iter_mut()
+            .find(|m| m.kind == "datapack" && (m.project_id == project_id || m.project_id.rsplit(':').next() == Some(bare.as_str())))
+            .ok_or("Datapack not found in this Space")?;
 
-    let record = space
-        .mods
-        .iter_mut()
-        .find(|m| m.kind == "datapack" && (m.project_id == project_id || m.project_id.rsplit(':').next() == Some(bare)))
-        .ok_or("Datapack not found in this Space")?;
-
-    let file_name = record.file_name.clone();
-    let from = content::content_dir(&state.root, &space_id, "datapack", None).join(&file_name);
-    if !from.exists() {
-        return Err("The datapack file is gone from the library".into());
-    }
-    let to_dir = content::content_dir(&state.root, &space_id, "datapack", world.as_deref());
-    std::fs::create_dir_all(&to_dir).map_err(|e| e.to_string())?;
-    std::fs::copy(&from, to_dir.join(&file_name)).map_err(|e| e.to_string())?;
-
-    record.world = world.filter(|w| !w.trim().is_empty());
-    let space = space.clone();
-    state.persist_spaces(&all)?;
-    Ok(space)
+        let file_name = record.file_name.clone();
+        let library = content::content_dir(&root, &space_id, "datapack", None).join(&file_name);
+        let current = content::content_dir(&root, &space_id, "datapack", record.world.as_deref()).join(&file_name);
+        // The library copy is the source; fall back to wherever it sits now.
+        let from = if library.is_file() { library.clone() } else { current.clone() };
+        if !from.is_file() {
+            return Err("The datapack file is gone".into());
+        }
+        let to_dir = content::content_dir(&root, &space_id, "datapack", world.as_deref());
+        std::fs::create_dir_all(&to_dir).map_err(|e| e.to_string())?;
+        let to = to_dir.join(&file_name);
+        if to != from {
+            std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
+        }
+        // Keep a library copy for re-use, and take the pack out of the world
+        // it was in before so "move" really moves it.
+        if !library.is_file() {
+            let _ = std::fs::copy(&from, &library);
+        }
+        if record.world.is_some() && current != to && current != library {
+            let _ = std::fs::remove_file(&current);
+        }
+        record.world = world;
+        Ok(space.clone())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1389,6 +1469,11 @@ async fn check_update(state: State<'_, AppState>) -> Result<update::UpdateInfo, 
 
 #[tauri::command]
 async fn download_update(app: AppHandle, state: State<'_, AppState>, url: String) -> Result<(), String> {
+    // This downloads and RUNS an installer: only ever from our own releases.
+    let allowed = format!("https://github.com/{}/releases/download/", remote::RELEASES_REPO);
+    if !url.starts_with(&allowed) || url.contains("..") {
+        return Err("Updates can only come from Soul Launcher's GitHub releases".into());
+    }
     let app2 = app.clone();
     let path = update::download_installer(&state.http, &state.root, &url, move |done, total| {
         let _ = app2.emit(
@@ -1465,38 +1550,56 @@ async fn launch_space(
     server_ip: Option<String>,
     server_port: Option<u16>,
 ) -> Result<(), String> {
+    // Claim the Space in ONE step: checking and marking separately let a
+    // double-click (or a desktop shortcut + a click) start two games.
     {
-        let running = state.running.lock().unwrap();
+        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
         if running.get(&space_id).copied().unwrap_or(false) {
             return Err("This Space is already running".into());
         }
+        running.insert(space_id.clone(), true);
     }
-
-    // account first
-    let settings = state.settings.lock().unwrap().clone();
-    let accounts_list = accounts::load_accounts(&state.root);
-    let account = settings
-        .active_account_id
-        .as_deref()
-        .and_then(|id| accounts_list.iter().find(|a| a.id == id))
-        .cloned()
-        .or_else(|| accounts_list.first().cloned())
-        .ok_or("Add an account first—it takes 10 seconds!")?;
-
-    let account = if account.kind == "microsoft" {
-        accounts::ms_refresh(&state.http, &account)
-            .await
-            .map_err(|e| format!("Microsoft sign-in problem: {e}"))?
-    } else {
-        account
+    let release = || {
+        state.running.lock().unwrap_or_else(|e| e.into_inner()).insert(space_id.clone(), false);
     };
 
-    let all_spaces = state.spaces();
-    let idx = all_spaces
-        .iter()
-        .position(|s| s.id == space_id)
-        .ok_or("Space not found")?;
-    let mut space = all_spaces[idx].clone();
+    let prepared: Result<_, String> = async {
+        // account first
+        let settings = state.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let accounts_list = accounts::load_accounts(&state.root);
+        let account = settings
+            .active_account_id
+            .as_deref()
+            .and_then(|id| accounts_list.iter().find(|a| a.id == id))
+            .cloned()
+            .or_else(|| accounts_list.first().cloned())
+            .ok_or("Add an account first—it takes 10 seconds!")?;
+
+        let account = if account.kind == "microsoft" {
+            let fresh = accounts::ms_refresh(&state.http, &account)
+                .await
+                .map_err(|e| format!("Microsoft sign-in problem: {e}"))?;
+            accounts::store_account(&state.root, &fresh);
+            fresh
+        } else {
+            account
+        };
+
+        let space = state
+            .spaces()
+            .into_iter()
+            .find(|s| s.id == space_id)
+            .ok_or("Space not found")?;
+        Ok((settings, account, space))
+    }
+    .await;
+    let (settings, account, mut space) = match prepared {
+        Ok(v) => v,
+        Err(e) => {
+            release();
+            return Err(e);
+        }
+    };
 
     let server = server_ip
         .filter(|ip| !ip.trim().is_empty())
@@ -1508,10 +1611,6 @@ async fn launch_space(
     let sid = space_id.clone();
     let running = state.running.clone();
     let log_root = root.clone();
-
-    {
-        running.lock().unwrap().insert(space_id.clone(), true);
-    }
 
     tauri::async_runtime::spawn(async move {
         // Safety net: no matter how this task ends (error, panic...), the Space
@@ -1545,9 +1644,14 @@ async fn launch_space(
         let app_exit = app2.clone();
         let log_root_exit = log_root.clone();
         let on_exit: Arc<launch::ExitFn> = Arc::new(move |code| {
-            running2.lock().unwrap().insert(sid_exit.clone(), false);
-            let message = format!("Minecraft process closed with exit code: {code:?}");
-            record_log(&app_exit, &log_root_exit, "info", "minecraft", &message);
+            running2.lock().unwrap_or_else(|e| e.into_inner()).insert(sid_exit.clone(), false);
+            let crashed = matches!(code, Some(c) if c != 0);
+            let message = match code {
+                Some(0) => "Minecraft closed".to_string(),
+                Some(c) => format!("Minecraft crashed (exit code {c}). Details are in soul-game.log in the Space folder"),
+                None => "Minecraft was stopped".to_string(),
+            };
+            record_log(&app_exit, &log_root_exit, if crashed { "error" } else { "info" }, "minecraft", &message);
             let _ = app_exit.emit(
                 "space-progress",
                 ProgressPayload {
@@ -1592,26 +1696,26 @@ async fn launch_space(
         match result {
             Ok(outcome) => {
                 guard.armed = false; // normal path: on_exit reports "stopped" later
-                space.last_played = Some(spaces::now_secs());
-                space.installed_version_id = Some(outcome.version_id.clone());
-                let mut all = spaces::load_spaces(&root);
-                if let Some(pos) = all.iter().position(|s| s.id == space.id) {
-                    all[pos] = space.clone();
-                    let _ = spaces::save_spaces(&root, &all);
-                }
-                let _ = app2.emit(
-                    "space-progress",
-                    ProgressPayload {
-                        space_id: sid.clone(),
-                        stage: "running".into(),
-                        message: "Playing".into(),
-                        done: 0,
-                        total: 0,
-                    },
-                );
+                // Record only what this launch learned. Writing back the whole
+                // Space copied at launch time would undo mods added or
+                // settings changed while the game was downloading.
+                // ("running" itself is emitted by run_java BEFORE the exit
+                // watcher starts, so a game that crashes instantly can never
+                // get its "stopped" overtaken by a late "running".)
+                let now = spaces::now_secs();
+                let _ = spaces::modify_space(&root, &space.id, |s| {
+                    s.last_played = Some(now);
+                    if s.mc_version == space.mc_version && s.loader == space.loader {
+                        s.installed_version_id = Some(outcome.version_id.clone());
+                        if s.loader_version.is_none() {
+                            s.loader_version = space.loader_version.clone();
+                        }
+                    }
+                    Ok(())
+                });
             }
             Err(e) => {
-                running.lock().unwrap().insert(sid.clone(), false);
+                running.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.clone(), false);
                 guard.armed = false;
                 record_log(&app2, &log_root, "error", "launch", &e);
                 let _ = app2.emit(
@@ -1677,13 +1781,7 @@ impl Drop for LaunchGuard {
 
 #[tauri::command]
 fn is_running(state: State<AppState>, space_id: String) -> bool {
-    state
-        .running
-        .lock()
-        .unwrap()
-        .get(&space_id)
-        .copied()
-        .unwrap_or(false)
+    state.is_running(&space_id)
 }
 
 #[tauri::command]

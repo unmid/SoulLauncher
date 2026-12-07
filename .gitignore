@@ -29,5 +29,9 @@
 
 # updater signing key (never commit)
 /src-tauri/soul-updater.key
+/keys/
 
 /preview2.log
+
+# Soul Client pack build cache
+client/soul-client/.jar-cache/

@@ -106,7 +106,7 @@ export const api = {
   // soul client (official tuned FPS client)
   listSoulClients: () => isTauriRuntime()
     ? invoke('list_soul_clients')
-    : Promise.resolve([{ id: '26.2', name: 'Soul Client 26.2', mcVersion: '26.2', zip: 'client/version-26.2/soul-client-26-2.zip', modCount: 24, released: '', notes: 'Preview build' }]),
+    : Promise.resolve([{ id: '1.21.11', name: 'Soul Client 1.21.11', mcVersion: '1.21.11', zip: 'client/version-1.21.11/soul-client-1-21-11.mrpack', modCount: 27, released: '', notes: 'Preview build' }]),
   installSoulClient: (version) =>
     invoke('install_soul_client', { version }),
 

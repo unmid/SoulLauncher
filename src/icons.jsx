@@ -130,6 +130,7 @@ const LOADER_LOGO = {
   soul: './icons/loader/Soul.png',
   vanilla: './icons/space/crafting-table.png',
   fabric: './icons/loader/fabric.png',
+  legacyfabric: './icons/loader/fabric.png',
   quilt: './icons/loader/quilt.png',
   forge: './icons/loader/forge.png',
   neoforge: './icons/loader/neoforge.png',
@@ -138,7 +139,7 @@ const LOADER_LOGO = {
 }
 
 const LOADER_LABELS = {
-  soul: 'Soul Client', vanilla: 'Vanilla', fabric: 'Fabric', quilt: 'Quilt',
+  soul: 'Soul Client', vanilla: 'Vanilla', fabric: 'Fabric', legacyfabric: 'Legacy Fabric', quilt: 'Quilt',
   forge: 'Forge', neoforge: 'NeoForge', optifine: 'OptiFine', oneclient: 'OneClient',
 }
 
@@ -148,6 +149,7 @@ export const LOADER_COLORS = {
   soul: '#5eead4',
   vanilla: '#AFBACD',
   fabric: '#E3B341',
+  legacyfabric: '#C99A2E',
   quilt: '#A78BFA',
   forge: '#8FA8C6',
   neoforge: '#F08A2D',
@@ -172,9 +174,10 @@ export const LoaderMark = Object.fromEntries(
 )
 
 export const LOADER_META = {
-  soul: { label: 'Soul Client', desc: 'Tuned FPS build — 20+ performance mods' },
+  soul: { label: 'Soul Client', desc: 'Our FPS client — 25 mods, minimal HUD' },
   vanilla: { label: 'Vanilla', desc: 'Pure Minecraft, zero extras' },
   fabric: { label: 'Fabric', desc: 'Lightweight modding, fast updates' },
+  legacyfabric: { label: 'Legacy Fabric', desc: 'Fabric for 1.13.2 and older (1.8.9 PvP)' },
   quilt: { label: 'Quilt', desc: 'The open fork of Fabric' },
   forge: { label: 'Forge', desc: 'The classic modding API' },
   neoforge: { label: 'NeoForge', desc: 'Community-driven Forge fork' },

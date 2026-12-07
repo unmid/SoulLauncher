@@ -633,8 +633,14 @@ fn cmp_version(a: &str, b: &str) -> std::cmp::Ordering {
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some(x), Some(y)) => {
-                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
-                    (Ok(xn), Ok(yn)) => xn.cmp(&yn),
+                // Compare the leading number of each segment ("4+legacyfabric"
+                // and "4-nightly-2015" are both 4) so a suffix never decides
+                // which LWJGL build wins; equal numbers fall through to the
+                // next segment, and on a full tie the first-listed (loader)
+                // library is kept.
+                let num = |s: &str| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u64>().ok();
+                let ord = match (num(x), num(y)) {
+                    (Some(xn), Some(yn)) => xn.cmp(&yn),
                     _ => x.cmp(y),
                 };
                 if ord != Ordering::Equal {
@@ -855,6 +861,8 @@ mod tests {
         assert_eq!(cmp_version("9.10.1", "9.6"), std::cmp::Ordering::Greater);
         assert_eq!(cmp_version("1.21.10", "1.21.1"), std::cmp::Ordering::Greater);
         assert_eq!(cmp_version("9.6", "9.6"), std::cmp::Ordering::Equal);
+        // Legacy Fabric's patched LWJGL must beat vanilla's nightly build.
+        assert_eq!(cmp_version("2.9.4+legacyfabric.18", "2.9.4-nightly-20150209"), std::cmp::Ordering::Greater);
     }
 
     #[test]

@@ -385,7 +385,7 @@ public class SoulKeybindScreen extends Screen {
         float dt = Math.min(delta, 0.1f);
         pollCapture();
 
-        this.renderBackground(ctx, mouseX, mouseY, delta);
+        SoulGfx.background(this, ctx, mouseX, mouseY, delta);
         ctx.fill(0, 0, this.width, this.height, 0x8005070B);
 
         // Window chrome

@@ -1,132 +1,215 @@
 package dev.soulclient.hud;
 
+import dev.soulclient.hud.core.HudData;
+import dev.soulclient.hud.core.HudGfx;
+import dev.soulclient.hud.core.SoulHudApi;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.ItemStack;
 
-/** Soul HUD for Minecraft 26.1+ (official names). */
+/**
+ * Soul HUD (Minecraft 26.1+, official names). All logic lives in
+ * {@code dev.soulclient.hud.core}; this class only adapts Minecraft.
+ */
 public class SoulHud implements ClientModInitializer {
-    private static final int ACCENT = 0xFF5EEAD4;
-    private static final int TEXT = 0xFFF4F8FF;
-    private static final int DIM = 0xB8F4F8FF;
-    private static final int PANEL = 0xB40B0F16;
-    private static final int LINE = 0x26FFFFFF;
 
     private static KeyMapping toggleKey;
+    /** Kept for older soul-ui builds that read this field reflectively. */
     public static boolean visible = true;
 
     public static void toggle() {
-        visible = !visible;
+        SoulHudApi.toggle();
+        visible = SoulHudApi.visible;
     }
 
-    /**
-     * Live readout line for the Soul menu's Readouts tile —
-     * "144 FPS · 100 64 -200 · 42 ms". Values mirror the on-screen HUD and
-     * are computed regardless of {@link #visible} so the menu can preview them.
-     */
     public static String readouts() {
-        Minecraft minecraft = Minecraft.getInstance();
-        String line = minecraft.getFps() + " FPS";
-        if (minecraft.player == null) {
-            return line + " · in menu";
-        }
-        var pos = minecraft.player.blockPosition();
-        line += " · " + pos.getX() + " " + pos.getY() + " " + pos.getZ();
-        if (minecraft.getConnection() != null) {
-            var entry = minecraft.getConnection().getPlayerInfo(minecraft.player.getUUID());
-            if (entry != null && entry.getLatency() > 0) {
-                line += " · " + entry.getLatency() + " ms";
-            }
-        }
-        return line;
+        return SoulHudApi.readouts();
     }
+
+    static final HudData DATA = new Data();
 
     @Override
     public void onInitializeClient() {
         toggleKey = HudKey.registerF6();
+        SoulHudApi.liveData = DATA;
+        SoulHudApi.editorOpener = () -> {
+            Minecraft minecraft = Minecraft.getInstance();
+            minecraft.setScreen(new HudEditorScreen(minecraft.screen));
+        };
+        visible = SoulHudApi.visible;
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggleKey.consumeClick()) {
-                visible = !visible;
+                toggle();
             }
         });
 
-        HudElementRegistry.addFirst(
+        HudElementRegistry.addLast(
                 Identifier.fromNamespaceAndPath("soulhud", "overlay"),
                 (graphics, tickCounter) -> {
-                    Minecraft minecraft = Minecraft.getInstance();
-                    if (!visible || minecraft.player == null || minecraft.options.hideGui) {
+                    if (Minecraft.getInstance().options.hideGui) {
                         return;
                     }
-                    Font font = minecraft.font;
-                    int fps = minecraft.getFps();
-                    var pos = minecraft.player.blockPosition();
-                    String coords = pos.getX() + " " + pos.getY() + " " + pos.getZ();
-                    int ping = -1;
-                    if (minecraft.getConnection() != null) {
-                        var entry = minecraft.getConnection().getPlayerInfo(minecraft.player.getUUID());
-                        if (entry != null) {
-                            ping = entry.getLatency();
-                        }
-                    }
-
-                    int labelW = font.width("SOUL CLIENT") + 14;
-                    int statW = Math.max(font.width(fps + " FPS"), font.width(coords)) + 14;
-                    int w = labelW + statW + (ping > 0 ? font.width(ping + " ms") + 16 : 0);
-                    int h = 30;
-                    int x = 6;
-                    int y = 6;
-
-                    for (int row = 0; row < h; row++) {
-                        int inset = insetForRow(row, h, 7);
-                        if (inset <= 0) {
-                            graphics.fill(x, y + row, x + w, y + row + 1, PANEL);
-                        } else {
-                            graphics.fill(x + inset, y + row, x + w - inset, y + row + 1, PANEL);
-                        }
-                    }
-                    graphics.fill(x + 6, y, x + w - 6, y + 1, 0x22FFFFFF);
-                    graphics.fill(x + 1, y, x + w - 1, y + 1, LINE);
-                    graphics.fill(x + 1, y + h - 1, x + w - 1, y + h, LINE);
-                    graphics.fill(x, y + 4, x + 1, y + h - 4, LINE);
-                    graphics.fill(x + w - 1, y + 4, x + w, y + h - 4, LINE);
-                    graphics.fill(x + 1, y + 8, x + 3, y + h - 8, ACCENT);
-
-                    graphics.text(font, "SOUL CLIENT", x + 10, y + 5, ACCENT, true);
-                    int col = x + 10 + labelW;
-                    graphics.text(font, fps + " FPS", col, y + 5, TEXT, true);
-                    graphics.text(font, coords, col, y + 16, DIM, true);
-                    if (ping > 0) {
-                        int px = col + statW;
-                        graphics.text(font, ping + " ms", px, y + 5, TEXT, true);
-                        int bars = Math.max(1, Math.min(4, 5 - ping / 60));
-                        for (int i = 0; i < 4; i++) {
-                            int bh = 3 + i * 2;
-                            int bc = i < bars ? (ping < 80 ? ACCENT : 0xFFFBBF24) : 0x33FFFFFF;
-                            graphics.fill(px - 10 + i * 2, y + 20 - bh, px - 9 + i * 2, y + 20, bc);
-                        }
-                    }
+                    SoulHudApi.render(new Gfx(graphics), DATA, graphics.guiWidth(), graphics.guiHeight());
                 });
     }
 
-    private static int insetForRow(int y, int height, int radius) {
-        if (radius <= 0) {
-            return 0;
+    // ---------------------------------------------------------------------
+
+    static final class Gfx implements HudGfx {
+        static final EquipmentSlot[] ARMOR = {
+                EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
+        private final GuiGraphicsExtractor g;
+
+        Gfx(GuiGraphicsExtractor g) {
+            this.g = g;
         }
-        int r = Math.min(radius, height / 2);
-        int top = y;
-        int bottom = height - 1 - y;
-        if (top >= r || bottom >= r) {
-            return 0;
+
+        @Override
+        public void fill(int x1, int y1, int x2, int y2, int argb) {
+            g.fill(x1, y1, x2, y2, argb);
         }
-        int d = Math.min(r - top, r - bottom);
-        float inner = r - d;
-        float v = r * r - inner * inner;
-        return Math.min(r, (int) Math.ceil(r - Math.sqrt(Math.max(0f, v))));
+
+        @Override
+        public void text(String s, int x, int y, int argb, boolean shadow) {
+            g.text(Minecraft.getInstance().font, s, x, y, argb, shadow);
+        }
+
+        @Override
+        public int width(String s) {
+            return Minecraft.getInstance().font.width(s);
+        }
+
+        @Override
+        public boolean armorItem(int slot, int x, int y) {
+            var player = Minecraft.getInstance().player;
+            if (player == null) {
+                return false;
+            }
+            ItemStack stack = player.getItemBySlot(ARMOR[slot]);
+            if (stack.isEmpty()) {
+                return false;
+            }
+            g.item(stack, x, y);
+            return true;
+        }
+    }
+
+    static final class Data implements HudData {
+        private static Minecraft mc() {
+            return Minecraft.getInstance();
+        }
+
+        @Override
+        public boolean inWorld() {
+            return mc().player != null && mc().level != null;
+        }
+
+        @Override
+        public int fps() {
+            return mc().getFps();
+        }
+
+        @Override
+        public double x() {
+            return mc().player == null ? 0 : mc().player.getX();
+        }
+
+        @Override
+        public double y() {
+            return mc().player == null ? 0 : mc().player.getY();
+        }
+
+        @Override
+        public double z() {
+            return mc().player == null ? 0 : mc().player.getZ();
+        }
+
+        @Override
+        public float yaw() {
+            return mc().player == null ? 0 : mc().player.getYRot();
+        }
+
+        @Override
+        public int ping() {
+            Minecraft minecraft = mc();
+            if (minecraft.player == null || minecraft.getConnection() == null || minecraft.isSingleplayer()) {
+                return -1;
+            }
+            PlayerInfo entry = minecraft.getConnection().getPlayerInfo(minecraft.player.getUUID());
+            return entry == null ? -1 : entry.getLatency();
+        }
+
+        @Override
+        public boolean forward() {
+            return mc().options.keyUp.isDown();
+        }
+
+        @Override
+        public boolean back() {
+            return mc().options.keyDown.isDown();
+        }
+
+        @Override
+        public boolean left() {
+            return mc().options.keyLeft.isDown();
+        }
+
+        @Override
+        public boolean right() {
+            return mc().options.keyRight.isDown();
+        }
+
+        @Override
+        public boolean jump() {
+            return mc().options.keyJump.isDown();
+        }
+
+        @Override
+        public boolean attack() {
+            return mc().options.keyAttack.isDown();
+        }
+
+        @Override
+        public boolean use() {
+            return mc().options.keyUse.isDown();
+        }
+
+        @Override
+        public String armorText(int slot) {
+            var player = mc().player;
+            if (player == null) {
+                return null;
+            }
+            ItemStack stack = player.getItemBySlot(Gfx.ARMOR[slot]);
+            if (stack.isEmpty()) {
+                return null;
+            }
+            if (!stack.isDamageableItem()) {
+                return stack.getCount() > 1 ? Integer.toString(stack.getCount()) : "";
+            }
+            return Integer.toString(stack.getMaxDamage() - stack.getDamageValue());
+        }
+
+        @Override
+        public String server() {
+            Minecraft minecraft = mc();
+            if (minecraft.level == null) {
+                return null;
+            }
+            if (minecraft.isSingleplayer()) {
+                return "Singleplayer";
+            }
+            ServerData info = minecraft.getCurrentServer();
+            return info == null ? null : info.ip;
+        }
     }
 }

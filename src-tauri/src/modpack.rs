@@ -122,7 +122,11 @@ pub fn plan_from_mrpack(bytes: &[u8]) -> Result<PackPlan, String> {
         .and_then(|v| v.as_str())
         .ok_or("The pack does not say which Minecraft version it needs")?
         .to_string();
-    let (loader, loader_version) = parse_dependency_loaders(&deps);
+    let (mut loader, loader_version) = parse_dependency_loaders(&deps);
+    // A "fabric-loader" pack for Minecraft older than 1.14 runs on Legacy Fabric.
+    if loader == "fabric" && crate::loaders::needs_legacy_fabric(&mc_version) {
+        loader = "legacyfabric".into();
+    }
 
     let name = clean_text(index.get("name"), 32, "Modpack");
     let summary = clean_text(index.get("summary"), 160, "");
@@ -165,14 +169,23 @@ pub fn plan_from_mrpack(bytes: &[u8]) -> Result<PackPlan, String> {
             size: f.get("fileSize").and_then(|v| v.as_u64()).unwrap_or(0),
         });
     }
-if files.is_empty() {
-        return Err("This pack lists no downloadable files".into());
-    }
-
     // Modrinth packs carry their configs/mods in `overrides/` exactly like
     // CurseForge zips; it must be merged into the Space or bundled content
-    // (custom Soul Client mods, configs) silently disappears.
-    let overrides_dir = extract_tree_to_temp(&mut arch, "overrides/")?;
+    // (custom Soul Client mods, configs) silently disappears. Per the
+    // .mrpack spec, `client-overrides/` is applied on top of it.
+    let mut overrides_dir = extract_tree_to_temp(&mut arch, "overrides/")?;
+    if let Some(client_dir) = extract_tree_to_temp(&mut arch, "client-overrides/")? {
+        match &overrides_dir {
+            Some(base) => {
+                copy_tree(&client_dir, base)?;
+                let _ = std::fs::remove_dir_all(&client_dir);
+            }
+            None => overrides_dir = Some(client_dir),
+        }
+    }
+    if files.is_empty() && overrides_dir.is_none() {
+        return Err("This pack lists no downloadable files".into());
+    }
 
     Ok(PackPlan {
         name,
@@ -192,6 +205,7 @@ fn parse_dependency_loaders(deps: &Value) -> (String, Option<String>) {
             let ver = val.as_str().filter(|s| !s.is_empty()).map(str::to_string);
             match key.as_str() {
                 "fabric-loader" => return ("fabric".into(), ver),
+                "legacy-fabric-loader" => return ("legacyfabric".into(), ver),
                 "quilt-loader" => return ("quilt".into(), ver),
                 "forge" => return ("forge".into(), ver),
                 "neoforge" => return ("neoforge".into(), ver),
@@ -475,7 +489,7 @@ pub async fn install_plan_files(
         .collect();
     crate::download::download_all(http, tasks, 6, progress).await?;
 
-    // Merge overrides last so downloaded files win over packed ones.
+    // Overrides go last: per both pack formats, packed files win.
     if let Some(tree) = &plan.overrides_dir {
         copy_tree(tree, &base)?;
     }

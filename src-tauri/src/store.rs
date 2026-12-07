@@ -136,20 +136,89 @@ pub fn ensure_dirs(root: &PathBuf) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn load_json<T: DeserializeOwned>(path: &PathBuf) -> Option<T> {
+/// `<file>.bak` next to a JSON document: the last version that was written
+/// successfully. Used when the main file is damaged (power loss, disk full,
+/// an antivirus truncating it...).
+fn backup_path(path: &PathBuf) -> PathBuf {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".bak");
+    path.with_file_name(name)
+}
+
+fn parse_file<T: DeserializeOwned>(path: &PathBuf) -> Option<T> {
     let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()
+}
+
+/// Lenient load: missing or unreadable files give `None`; a damaged file
+/// falls back to its last good backup.
+pub fn load_json<T: DeserializeOwned>(path: &PathBuf) -> Option<T> {
+    parse_file(path).or_else(|| parse_file(&backup_path(path)))
+}
+
+/// Strict load for documents that are read, modified and written back.
+/// A missing file is an empty default, but a file that exists and can't be
+/// read is an ERROR — never "empty", or the following save would silently
+/// wipe everything the user had.
+pub fn load_json_checked<T: DeserializeOwned + Default>(path: &PathBuf) -> Result<T, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) => match serde_json::from_str(raw.trim_start_matches('\u{feff}')) {
+            Ok(v) => Ok(v),
+            Err(e) => parse_file(&backup_path(path)).ok_or_else(|| {
+                format!("{} is damaged and has no usable backup ({e})", path.display())
+            }),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(e) => Err(format!("Couldn't read {}: {e}", path.display())),
+    }
+}
+
+fn write_atomic(path: &PathBuf, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    // A unique temp name: two writers must never share one temp file.
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+    let tmp = path.with_file_name(name);
+    let result = (|| {
+        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(data).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        drop(f);
+        fs::rename(&tmp, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 pub fn save_json<T: Serialize>(path: &PathBuf, value: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("tmp");
     let data = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    fs::write(&tmp, data).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    write_atomic(path, data.as_bytes())?;
+    // Keep a last-known-good copy; failing to write it is not fatal.
+    let _ = write_atomic(&backup_path(path), data.as_bytes());
     Ok(())
+}
+
+/// Read-modify-write a JSON document under `lock`, so two commands running
+/// at the same time can't overwrite each other's changes. Nothing is
+/// written when `f` returns an error.
+pub fn update_json<T, R>(
+    lock: &std::sync::Mutex<()>,
+    path: &PathBuf,
+    f: impl FnOnce(&mut T) -> Result<R, String>,
+) -> Result<R, String>
+where
+    T: DeserializeOwned + Serialize + Default,
+{
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut value: T = load_json_checked(path)?;
+    let out = f(&mut value)?;
+    save_json(path, &value)?;
+    Ok(out)
 }
 
 pub fn settings_path(root: &PathBuf) -> PathBuf {
