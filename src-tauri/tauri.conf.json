@@ -69,7 +69,7 @@
       "endpoints": [
         "https://github.com/unmid/SoulLauncher/releases/latest/download/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbWVudDogbWluaXNpZ24gcHVibGljIGtleTogIENGQjA3RDhGRURGNTJBNDAKUldSQUt2WHRqMzJ3ejlPS1JKaVJsN3lrM1dJSENaT3hpTjBPcHlKTUNMRGJycmM4bjgzamRLTGIK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERGNzA5QTA0MUJCQ0Y2QjUKUldTMTlyd2JCSnB3MzFFWXlVeWpMVnhKV2pSMmJ5VnBTaG1GSXlTUFZuejhJUlZjMjhnekVsR1gK",
       "windows": {
         "installMode": "passive"
       }

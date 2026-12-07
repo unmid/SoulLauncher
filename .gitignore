@@ -29,6 +29,7 @@
 
 # updater signing key (never commit)
 /src-tauri/soul-updater.key
+/keys/
 
 /preview2.log
 
