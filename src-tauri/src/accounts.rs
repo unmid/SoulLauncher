@@ -41,8 +41,24 @@ pub fn load_accounts(root: &PathBuf) -> Vec<Account> {
     crate::store::load_json(&accounts_path(root)).unwrap_or_default()
 }
 
-pub fn save_accounts(root: &PathBuf, accounts: &[Account]) -> Result<(), String> {
-    crate::store::save_json(&accounts_path(root), &accounts)
+static ACCOUNTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Atomically load, change and save the account list.
+pub fn modify_accounts<R>(
+    root: &PathBuf,
+    f: impl FnOnce(&mut Vec<Account>) -> Result<R, String>,
+) -> Result<R, String> {
+    crate::store::update_json(&ACCOUNTS_LOCK, &accounts_path(root), f)
+}
+
+/// Store a fresh copy of an account (e.g. after a token refresh).
+pub fn store_account(root: &PathBuf, updated: &Account) {
+    let _ = modify_accounts(root, |all| {
+        if let Some(slot) = all.iter_mut().find(|a| a.id == updated.id) {
+            *slot = updated.clone();
+        }
+        Ok(())
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -82,10 +98,18 @@ pub fn create_offline_account(root: &PathBuf, name: &str) -> Result<Account, Str
         access_token: None,
         xuid: None,
     };
-    let mut accounts = load_accounts(root);
-    accounts.push(account.clone());
-    save_accounts(root, &accounts)?;
-    Ok(account)
+    // Adding the same offline name twice just selects the existing profile
+    // instead of cluttering the list with identical accounts.
+    modify_accounts(root, |all| {
+        if let Some(existing) = all
+            .iter()
+            .find(|a| a.kind == "offline" && a.username.eq_ignore_ascii_case(name))
+        {
+            return Ok(existing.clone());
+        }
+        all.push(account.clone());
+        Ok(account)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -180,11 +204,22 @@ fn read_callback(listener: &TcpListener, timeout: std::time::Duration) -> Result
             return Err("Login timed out. Please try again.".into());
         }
         match listener.accept() {
-Ok((mut stream, _)) => {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).map_err(|e| e.to_string())?;
+                let n = match stream.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(_) => continue, // a browser pre-connect that never sent anything
+                };
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                // Browsers also ask for /favicon.ico or open speculative
+                // connections; only the real redirect carries the login.
+                let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
+                if !path.starts_with("/callback") {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
                 let body = "<html><head><title>Soul Launcher</title></head><body style=\"font-family:sans-serif;background:#0b0e13;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h1>You're signed in!</h1><p>You can close this tab and go back to Soul Launcher.</p></div></body></html>";
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -233,10 +268,14 @@ pub async fn ms_login(http: &reqwest::Client) -> Result<Account, String> {
         .ok_or("Auth service returned no state")?
         .to_string();
 
-let _ = open::that(&login_url);
+    open::that(&login_url).map_err(|e| format!("Couldn't open your browser for sign-in: {e}"))?;
 
-    // block for the callback (max 5 min) on the listener bound up front
-    let req = read_callback(&listener, std::time::Duration::from_secs(300))?;
+    // Wait for the callback (max 5 min) on the listener bound up front. The
+    // wait polls and sleeps, so it runs on a blocking thread instead of
+    // stalling one of the async runtime's worker threads for minutes.
+    let req = tokio::task::spawn_blocking(move || read_callback(&listener, std::time::Duration::from_secs(300)))
+        .await
+        .map_err(|e| e.to_string())??;
 
     let (code, got_state) = parse_callback_query(&req)?;
     if got_state != state {
@@ -290,6 +329,12 @@ pub async fn ms_refresh(http: &reqwest::Client, account: &Account) -> Result<Acc
 
     let mut updated = api_account_to_account(&v)?;
     updated.id = account.id.clone();
+    if updated.access_token.is_none() {
+        updated.access_token = v
+            .get("minecraft_token")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string());
+    }
     if let Some(new_rt) = v
         .get("refresh_token")
         .or_else(|| v.get("refreshToken"))
@@ -336,8 +381,9 @@ fn urldecode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            let hex = |b: u8| (b as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
             }
@@ -366,6 +412,9 @@ mod tests {
     fn urls_roundtrip() {
         assert_eq!(urlencode("http://localhost:8080/callback"), "http%3A%2F%2Flocalhost%3A8080%2Fcallback");
         assert_eq!(urldecode("hello%20world+again"), "hello world again");
+        // must not panic on a '%' followed by multi-byte UTF-8
+        let _ = urldecode("%é1");
+        assert_eq!(urldecode("100%"), "100%");
     }
 
     #[test]

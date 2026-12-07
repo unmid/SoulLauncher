@@ -6,7 +6,7 @@
 //! Today: jre-legacy = Java 8 (MC <= 1.16.5), alpha = 16, beta/gamma = 17
 //! (MC 1.17 - 1.20.4), delta = 21 (MC 1.20.5+).
 
-use crate::download::{download_all, file_ok, DownloadTask};
+use crate::download::{download_all, DownloadTask};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,8 +64,22 @@ fn compatible_major(actual: u32, required: Option<u32>) -> bool {
     }
 }
 
+/// A console program started from the (windowless) launcher pops up a black
+/// console window unless told not to.
+fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.stdin(std::process::Stdio::null());
+    cmd
+}
+
 fn java_major(path: &PathBuf) -> Option<u32> {
-    let output = std::process::Command::new(path).arg("-version").output().ok()?;
+    let output = quiet_command(path).arg("-version").output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -80,7 +94,18 @@ fn usable_java(path: &PathBuf, required: Option<u32>) -> bool {
     path.exists() && java_major(path).map(|major| compatible_major(major, required)).unwrap_or(false)
 }
 
+/// Written once every file of a downloaded runtime is verified. A runtime
+/// whose download was interrupted can have a working java.exe but missing
+/// modules, and then fails every launch; without the marker it is re-checked
+/// (only missing/broken files are fetched again).
+fn complete_marker(root: &PathBuf, component: &str) -> PathBuf {
+    root.join("runtimes").join(component).join(".soul-complete")
+}
+
 fn find_runtime_java(root: &PathBuf, component: &str, required: Option<u32>) -> Option<PathBuf> {
+    if !complete_marker(root, component).exists() {
+        return None;
+    }
     runtime_java_candidates(root, component)
         .into_iter()
         .find(|path| usable_java(path, required))
@@ -250,15 +275,14 @@ async fn download_component(
                         .map(|s| s.to_string());
                     let size = raw.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
                     if !url.is_empty() {
-                        let dest = dest_root.join(rel);
-                        if !file_ok(&dest, &sha1) {
-                            tasks.push(DownloadTask {
-                                url: url.to_string(),
-                                dest,
-                                sha1,
-                                size,
-                            });
-                        }
+                        let Some(rel) = crate::modpack::safe_rel_path(rel) else { continue };
+                        // download_all skips files that already verify.
+                        tasks.push(DownloadTask {
+                            url: url.to_string(),
+                            dest: dest_root.join(rel),
+                            sha1,
+                            size,
+                        });
                     }
                 }
             }
@@ -268,6 +292,7 @@ async fn download_component(
     }
 
     download_all(http.clone(), tasks, 24, progress).await?;
+    let _ = std::fs::write(complete_marker(root, component), b"ok");
 
     let java = find_runtime_java(root, component, component_major(component));
     let Some(java) = java else {
@@ -284,7 +309,7 @@ pub fn system_java() -> Option<PathBuf> {
 
 pub fn system_java_for(required: Option<u32>) -> Option<PathBuf> {
     let exe = if cfg!(windows) { "where" } else { "which" };
-    let out = std::process::Command::new(exe)
+    let out = quiet_command(exe)
         .arg("java")
         .output()
         .ok()?;

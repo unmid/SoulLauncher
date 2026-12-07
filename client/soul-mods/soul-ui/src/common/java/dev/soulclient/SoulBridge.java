@@ -26,6 +26,10 @@ public final class SoulBridge {
     /** False when the HUD mod is absent or its state could not be read. */
     public static boolean hudEnabled() {
         try {
+            Class<?> api = find(HUD_API);
+            if (api != null) {
+                return (Boolean) api.getField("visible").get(null);
+            }
             Class<?> cls = find(HUD_CLASS);
             if (cls == null) {
                 return false;
@@ -37,6 +41,10 @@ public final class SoulBridge {
     }
 
     public static void toggleHud() {
+        if (find(HUD_API) != null) {
+            callApi("toggle", new Class<?>[0]);
+            return;
+        }
         try {
             Class<?> cls = find(HUD_CLASS);
             if (cls != null) {
@@ -68,6 +76,67 @@ public final class SoulBridge {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    // ---- HUD modules (soul-hud 1.1+: dev.soulclient.hud.core.SoulHudApi) ----
+
+    private static final String HUD_API = "dev.soulclient.hud.core.SoulHudApi";
+
+    private static Object callApi(String method, Class<?>[] types, Object... args) {
+        try {
+            Class<?> cls = find(HUD_API);
+            if (cls == null) {
+                return null;
+            }
+            return cls.getMethod(method, types).invoke(null, args);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** True when the installed soul-hud has draggable modules. */
+    public static boolean hudModulesAvailable() {
+        return find(HUD_API) != null;
+    }
+
+    /** {id, name, description} for every HUD module, or an empty array. */
+    public static String[][] hudModules() {
+        Object v = callApi("moduleInfo", new Class<?>[0]);
+        return v instanceof String[][] arr ? arr : new String[0][];
+    }
+
+    public static boolean hudModuleEnabled(String id) {
+        return Boolean.TRUE.equals(callApi("moduleEnabled", new Class<?>[]{String.class}, id));
+    }
+
+    public static void toggleHudModule(String id) {
+        callApi("toggleModule", new Class<?>[]{String.class}, id);
+    }
+
+    public static void openHudEditor() {
+        callApi("openEditor", new Class<?>[0]);
+    }
+
+    public static String hudAccentName() {
+        Object v = callApi("accentName", new Class<?>[0]);
+        return v instanceof String s ? s : "Soul";
+    }
+
+    public static int hudAccentColor() {
+        Object v = callApi("accentColor", new Class<?>[0]);
+        return v instanceof Integer i ? i : SoulTheme.ACCENT;
+    }
+
+    public static void cycleHudAccent() {
+        callApi("cycleAccent", new Class<?>[0]);
+    }
+
+    public static boolean hudBackground() {
+        return !Boolean.FALSE.equals(callApi("background", new Class<?>[0]));
+    }
+
+    public static void toggleHudBackground() {
+        callApi("toggleBackground", new Class<?>[0]);
     }
 
     /**

@@ -1,140 +1,217 @@
 package dev.soulclient.hud;
 
+import dev.soulclient.hud.core.HudData;
+import dev.soulclient.hud.core.HudGfx;
+import dev.soulclient.hud.core.SoulHudApi;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.network.PlayerListEntry;
+import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.item.ItemStack;
 
 /**
- * Soul HUD: a compact glass readout with FPS, coordinates, ping and a
- * Soul watermark, toggled with F6. Uses the same rounded/pixel language as
- * the Soul Client menus.
+ * Soul HUD (Minecraft 1.21.x, yarn names): draggable minimal modules —
+ * FPS, CPS, keystrokes, coordinates, armor, ping, clock, server — with a
+ * layout editor. F6 hides/shows everything. All logic lives in
+ * {@code dev.soulclient.hud.core}; this class only adapts Minecraft.
  */
 public class SoulHud implements ClientModInitializer {
-    private static final int ACCENT = 0xFF5EEAD4;
-    private static final int TEXT = 0xFFF4F8FF;
-    private static final int DIM = 0xB8F4F8FF;
-    private static final int FAINT = 0x78F4F8FF;
-    private static final int PANEL = 0xB40B0F16;
-    private static final int LINE = 0x26FFFFFF;
 
     private static KeyBinding toggleKey;
+    /** Kept for older soul-ui builds that read this field reflectively. */
     public static boolean visible = true;
 
     public static void toggle() {
-        visible = !visible;
+        SoulHudApi.toggle();
+        visible = SoulHudApi.visible;
     }
 
-    /**
-     * Live readout line for the Soul menu's Readouts tile —
-     * "144 FPS · 100 64 -200 · 42 ms". Values mirror the on-screen HUD and
-     * are computed regardless of {@link #visible} so the menu can preview them.
-     */
     public static String readouts() {
-        MinecraftClient client = MinecraftClient.getInstance();
-        String line = client.getCurrentFps() + " FPS";
-        if (client.player == null) {
-            return line + " · in menu";
-        }
-        var pos = client.player.getBlockPos();
-        line += " · " + pos.getX() + " " + pos.getY() + " " + pos.getZ();
-        if (client.getNetworkHandler() != null) {
-            var entry = client.getNetworkHandler().getPlayerListEntry(client.player.getUuid());
-            if (entry != null && entry.getLatency() > 0) {
-                line += " · " + entry.getLatency() + " ms";
-            }
-        }
-        return line;
+        return SoulHudApi.readouts();
     }
+
+    static final HudData DATA = new Data();
 
     @Override
     public void onInitializeClient() {
         toggleKey = HudKey.registerF6();
+        SoulHudApi.liveData = DATA;
+        SoulHudApi.editorOpener = () -> {
+            MinecraftClient client = MinecraftClient.getInstance();
+            client.setScreen(new HudEditorScreen(client.currentScreen));
+        };
+        visible = SoulHudApi.visible;
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggleKey.wasPressed()) {
-                visible = !visible;
+                toggle();
             }
+            Features.tick(client);
         });
 
-        HudRenderCallback.EVENT.register((context, tickDelta) -> {
+        HudRenderCallback.EVENT.register((context, tickCounter) -> {
             MinecraftClient client = MinecraftClient.getInstance();
-            if (!visible || client.player == null || client.options.hudHidden) {
+            if (client.options.hudHidden) {
                 return;
             }
-            TextRenderer font = client.textRenderer;
-            int fps = client.getCurrentFps();
-            var pos = client.player.getBlockPos();
-            String coords = pos.getX() + " " + pos.getY() + " " + pos.getZ();
-            int ping = -1;
-            if (client.getNetworkHandler() != null) {
-                var entry = client.getNetworkHandler().getPlayerListEntry(client.player.getUuid());
-                if (entry != null) {
-                    ping = entry.getLatency();
-                }
-            }
-
-            int labelW = font.getWidth("SOUL CLIENT") + 14;
-            int statW = Math.max(font.getWidth(fps + " FPS"), font.getWidth(coords)) + 14;
-            int w = labelW + statW + (ping > 0 ? font.getWidth(ping + " ms") + 16 : 0);
-            int h = 30;
-            int x = 6;
-            int y = 6;
-
-            // panel with rounded corners
-            for (int row = 0; row < h; row++) {
-                int inset = insetForRow(row, h, 7);
-                int alpha = PANEL >>> 24;
-                int c = (alpha << 24) | (PANEL & 0x00FFFFFF);
-                if (inset <= 0) {
-                    context.fill(x, y + row, x + w, y + row + 1, c);
-                } else {
-                    context.fill(x + inset, y + row, x + w - inset, y + row + 1, c);
-                }
-            }
-            // top gloss + border
-            context.fill(x + 6, y, x + w - 6, y + 1, 0x22FFFFFF);
-            context.fill(x + 1, y, x + w - 1, y + 1, LINE);
-            context.fill(x + 1, y + h - 1, x + w - 1, y + h, LINE);
-            context.fill(x, y + 4, x + 1, y + h - 4, LINE);
-            context.fill(x + w - 1, y + 4, x + w, y + h - 4, LINE);
-            // accent tab
-            context.fill(x + 1, y + 8, x + 3, y + h - 8, ACCENT);
-
-            context.drawTextWithShadow(font, "SOUL CLIENT", x + 10, y + 5, ACCENT);
-            int col = x + 10 + labelW;
-            context.drawTextWithShadow(font, fps + " FPS", col, y + 5, TEXT);
-            context.drawTextWithShadow(font, coords, col, y + 16, DIM);
-            if (ping > 0) {
-                int px = col + statW;
-                context.drawTextWithShadow(font, ping + " ms", px, y + 5, TEXT);
-                // ping strength bars
-                int bars = Math.max(1, Math.min(4, 5 - ping / 60));
-                for (int i = 0; i < 4; i++) {
-                    int bh = 3 + i * 2;
-                    int bc = i < bars ? (ping < 80 ? ACCENT : 0xFFFBBF24) : 0x33FFFFFF;
-                    context.fill(px - 10 + i * 2, y + 20 - bh, px - 9 + i * 2, y + 20, bc);
-                }
-            }
+            SoulHudApi.render(new Gfx(context), DATA,
+                    context.getScaledWindowWidth(), context.getScaledWindowHeight());
         });
     }
 
-    private static int insetForRow(int y, int height, int radius) {
-        if (radius <= 0) {
-            return 0;
+    // ---------------------------------------------------------------------
+
+    static final class Gfx implements HudGfx {
+        private static final EquipmentSlot[] ARMOR = {
+                EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
+        private final DrawContext ctx;
+
+        Gfx(DrawContext ctx) {
+            this.ctx = ctx;
         }
-        int r = Math.min(radius, height / 2);
-        int top = y;
-        int bottom = height - 1 - y;
-        if (top >= r || bottom >= r) {
-            return 0;
+
+        @Override
+        public void fill(int x1, int y1, int x2, int y2, int argb) {
+            ctx.fill(x1, y1, x2, y2, argb);
         }
-        int d = Math.min(r - top, r - bottom);
-        float inner = r - d;
-        float v = r * r - inner * inner;
-        return Math.min(r, (int) Math.ceil(r - Math.sqrt(Math.max(0f, v))));
+
+        @Override
+        public void text(String s, int x, int y, int argb, boolean shadow) {
+            ctx.drawText(MinecraftClient.getInstance().textRenderer, s, x, y, argb, shadow);
+        }
+
+        @Override
+        public int width(String s) {
+            return MinecraftClient.getInstance().textRenderer.getWidth(s);
+        }
+
+        @Override
+        public boolean armorItem(int slot, int x, int y) {
+            var player = MinecraftClient.getInstance().player;
+            if (player == null) {
+                return false;
+            }
+            ItemStack stack = player.getEquippedStack(ARMOR[slot]);
+            if (stack.isEmpty()) {
+                return false;
+            }
+            ctx.drawItem(stack, x, y);
+            return true;
+        }
+    }
+
+    static final class Data implements HudData {
+        private static MinecraftClient mc() {
+            return MinecraftClient.getInstance();
+        }
+
+        @Override
+        public boolean inWorld() {
+            return mc().player != null && mc().world != null;
+        }
+
+        @Override
+        public int fps() {
+            return mc().getCurrentFps();
+        }
+
+        @Override
+        public double x() {
+            return mc().player == null ? 0 : mc().player.getX();
+        }
+
+        @Override
+        public double y() {
+            return mc().player == null ? 0 : mc().player.getY();
+        }
+
+        @Override
+        public double z() {
+            return mc().player == null ? 0 : mc().player.getZ();
+        }
+
+        @Override
+        public float yaw() {
+            return mc().player == null ? 0 : mc().player.getYaw();
+        }
+
+        @Override
+        public int ping() {
+            var client = mc();
+            if (client.player == null || client.getNetworkHandler() == null || client.isInSingleplayer()) {
+                return -1;
+            }
+            PlayerListEntry entry = client.getNetworkHandler().getPlayerListEntry(client.player.getUuid());
+            return entry == null ? -1 : entry.getLatency();
+        }
+
+        @Override
+        public boolean forward() {
+            return mc().options.forwardKey.isPressed();
+        }
+
+        @Override
+        public boolean back() {
+            return mc().options.backKey.isPressed();
+        }
+
+        @Override
+        public boolean left() {
+            return mc().options.leftKey.isPressed();
+        }
+
+        @Override
+        public boolean right() {
+            return mc().options.rightKey.isPressed();
+        }
+
+        @Override
+        public boolean jump() {
+            return mc().options.jumpKey.isPressed();
+        }
+
+        @Override
+        public boolean attack() {
+            return mc().options.attackKey.isPressed();
+        }
+
+        @Override
+        public boolean use() {
+            return mc().options.useKey.isPressed();
+        }
+
+        @Override
+        public String armorText(int slot) {
+            var player = mc().player;
+            if (player == null) {
+                return null;
+            }
+            ItemStack stack = player.getEquippedStack(Gfx.ARMOR[slot]);
+            if (stack.isEmpty()) {
+                return null;
+            }
+            if (!stack.isDamageable()) {
+                return stack.getCount() > 1 ? Integer.toString(stack.getCount()) : "";
+            }
+            return Integer.toString(stack.getMaxDamage() - stack.getDamage());
+        }
+
+        @Override
+        public String server() {
+            var client = mc();
+            if (client.world == null) {
+                return null;
+            }
+            if (client.isInSingleplayer()) {
+                return "Singleplayer";
+            }
+            ServerInfo info = client.getCurrentServerEntry();
+            return info == null ? null : info.address;
+        }
     }
 }

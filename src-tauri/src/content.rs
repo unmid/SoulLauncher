@@ -81,9 +81,12 @@ pub fn content_dir(root: &PathBuf, space_id: &str, kind: &str, world: Option<&st
 
 /// World folder names come from disk listings, but treat them as untrusted.
 fn sanitize_world_name(w: &str) -> String {
-    w.chars()
+    let clean: String = w
+        .chars()
         .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-        .collect()
+        .collect();
+    // ".." would climb out of saves/; an empty name would hit saves/ itself.
+    if clean.trim_matches('.').trim().is_empty() { "world".into() } else { clean }
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +138,7 @@ async fn mr_search(
                 facets.push(cats);
             }
         } else if loader != "vanilla" {
-            facets.push(vec![format!("categories:{loader}")]);
+            facets.push(vec![format!("categories:{}", modrinth_loader(loader))]);
         }
     }
     let facets_str = serde_json::to_string(&facets).map_err(|e| e.to_string())?;
@@ -203,6 +206,14 @@ fn cf_class(kind: &str) -> u32 {
         "datapack" => 6947,
         "modpack" => 4471,
         _ => 6,
+    }
+}
+
+/// Our loader id -> Modrinth's loader tag.
+fn modrinth_loader(loader: &str) -> &str {
+    match loader {
+        "legacyfabric" => "legacy-fabric",
+        other => other,
     }
 }
 
@@ -372,9 +383,16 @@ pub async fn install_content(
     loader: &str,
 ) -> Result<SpaceMod, String> {
     let (title, icon_url, version_number, filename, url, sha1, size) = match source {
-        "curseforge" => cf_resolve(http, project_id, mc_version, loader).await?,
-        _ => mr_resolve(http, project_id, mc_version, loader).await?,
+        "curseforge" => cf_resolve(http, kind, project_id, mc_version, loader).await?,
+        _ => mr_resolve(http, kind, project_id, mc_version, loader).await?,
     };
+    // The name comes from a remote API and becomes a path: keep only a plain
+    // file name so it can never point outside the Space.
+    let filename = std::path::Path::new(&filename.replace('\\', "/"))
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty() && n != ".." && !n.contains(':'))
+        .ok_or("The download has an unusable file name")?;
 
     let dir = content_dir(root, space_id, kind, None);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -401,6 +419,7 @@ pub async fn install_content(
 
 async fn mr_resolve(
     http: &reqwest::Client,
+    kind: &str,
     project_id: &str,
     mc_version: &str,
     loader: &str,
@@ -437,14 +456,20 @@ async fn mr_resolve(
     // Shader packs are tagged "iris"/"optifine" (not fabric/forge) in the
     // Modrinth version loaders field — asking for loaders:["fabric"] on a
     // shader always returned an empty list.
-    if proj_type == "shader" {
+    if kind == "datapack" || proj_type == "datapack" {
+        // Modrinth tags datapack builds with the "datapack" loader; asking
+        // for the Space's mod loader returned nothing on every modded Space.
+        query.push(("loaders", r#"["datapack"]"#.to_string()));
+    } else if kind == "resourcepack" || proj_type == "resourcepack" {
+        // resource packs carry no loader
+    } else if proj_type == "shader" {
         if loader == "optifine" {
             query.push(("loaders", r#"["optifine"]"#.to_string()));
         } else if loader != "vanilla" {
             query.push(("loaders", r#"["iris","optifine"]"#.to_string()));
         }
-    } else if !loader.is_empty() && loader != "vanilla" && proj_type != "resourcepack" {
-        query.push(("loaders", format!(r#"["{loader}"]"#)));
+    } else if !loader.is_empty() && loader != "vanilla" && loader != "optifine" {
+        query.push(("loaders", format!(r#"["{}"]"#, modrinth_loader(loader))));
     }
     let fetch_versions = |loaders_filter: bool| {
         let mut q: Vec<(&str, String)> = vec![("game_versions", format!(r#"["{mc_version}"]"#))];
@@ -467,7 +492,7 @@ async fn mr_resolve(
     let mut versions: Value = resp.json().await.map_err(|e| e.to_string())?;
     // Some shader packs are not tagged at all — retry without the loader
     // filter before giving up.
-    if versions.as_array().map(|a| a.is_empty()).unwrap_or(true) && proj_type == "shader" {
+    if versions.as_array().map(|a| a.is_empty()).unwrap_or(true) && (proj_type == "shader" || kind == "datapack") {
         if let Ok(resp) = fetch_versions(false).await {
             if let Ok(r) = resp.error_for_status().map_err(|e| e.to_string()) {
                 if let Ok(v) = r.json::<Value>().await {
@@ -644,6 +669,7 @@ pub async fn content_details(
 
 async fn cf_resolve(
     http: &reqwest::Client,
+    kind: &str,
     project_id: &str,
     mc_version: &str,
     loader: &str,
@@ -679,8 +705,12 @@ async fn cf_resolve(
     if !mc_version.is_empty() {
         q.push(("gameVersion", mc_version.into()));
     }
-    if let Some(l) = cf_loader(loader) {
-        q.push(("modLoaderType", l.to_string()));
+    // Only mods are loader-tagged on CurseForge; filtering packs or shaders
+    // by loader always came back empty.
+    if kind == "mod" {
+        if let Some(l) = cf_loader(loader) {
+            q.push(("modLoaderType", l.to_string()));
+        }
     }
     let files_resp: Value = http
         .get(format!("{CURSEFORGE}/mods/{project_id}/files"))
@@ -699,8 +729,13 @@ async fn cf_resolve(
         .and_then(|x| x.as_array())
         .cloned()
         .unwrap_or_default();
+    // The list isn't guaranteed newest-first: take the latest upload.
     let file = files
-        .first()
+        .iter()
+        .max_by(|a, b| {
+            let date = |f: &Value| f.get("fileDate").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            date(a).cmp(&date(b))
+        })
         .cloned()
         .ok_or_else(|| format!("{title} has no file for Minecraft {mc_version}"))?;
 
@@ -756,6 +791,9 @@ async fn cf_resolve(
 }
 
 pub fn remove_content_file(root: &PathBuf, space_id: &str, kind: &str, world: Option<&str>, file_name: &str) -> Result<(), String> {
+    if file_name.trim().is_empty() || file_name.contains(['/', '\\']) || file_name == ".." {
+        return Ok(());
+    }
     let p = content_dir(root, space_id, kind, world).join(file_name);
     if p.exists() {
         std::fs::remove_file(p).map_err(|e| e.to_string())?;

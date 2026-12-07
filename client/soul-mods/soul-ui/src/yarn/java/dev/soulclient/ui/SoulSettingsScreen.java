@@ -292,7 +292,7 @@ public class SoulSettingsScreen extends Screen {
     @Override
     public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
         float dt = Math.min(delta, 0.1f);
-        this.renderBackground(ctx, mouseX, mouseY, delta);
+        SoulGfx.background(this, ctx, mouseX, mouseY, delta);
         ctx.fill(0, 0, this.width, this.height, 0x8005070B);
 
         // Window chrome

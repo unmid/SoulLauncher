@@ -59,7 +59,7 @@ public class SoulPauseScreen extends Screen {
     @Override
     public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
         float dt = Math.min(delta, 0.1f);
-        this.renderBackground(ctx, mouseX, mouseY, delta);
+        SoulGfx.background(this, ctx, mouseX, mouseY, delta);
         ctx.fill(0, 0, this.width, this.height, 0x73000000);
 
         SoulPaint.shadow(ctx, cardX, cardY, cardW, cardH, SoulTheme.R_WINDOW, 6, 0xB3000000);

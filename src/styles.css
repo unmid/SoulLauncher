@@ -856,3 +856,13 @@ body[data-theme='light'] .skeleton::after { background: linear-gradient(90deg, t
 .server-row { transition: transform var(--speed) var(--ease), border-color var(--speed); }
 .server-row:hover { border-color: rgba(255,255,255,.36); transform: translateY(-1px); }
 .server-list-empty { padding: 26px; text-align: center; color: var(--muted); font-weight: 700; }
+
+/* One-click Soul Client card (Home) */
+.soul-card { display: flex; align-items: center; gap: 14px; margin: 14px 0 12px; padding: 12px 14px 12px 12px; border-radius: 22px; background: var(--glass); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line-strong)); box-shadow: inset 0 1px 0 var(--top-hi); }
+.soul-card-logo { width: 52px; height: 52px; flex: none; display: grid; place-items: center; border-radius: 16px; background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.soul-card-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.soul-card-title { font-family: var(--font-display); font-size: 17px; font-weight: 800; letter-spacing: -.01em; }
+.soul-card-sub { font-size: 12px; font-weight: 700; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.soul-card-select { flex: none; height: 38px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--inset); color: inherit; font: inherit; font-size: 13px; font-weight: 700; }
+.soul-card .btn { flex: none; }
+@media (max-width: 760px) { .soul-card-sub { display: none; } }

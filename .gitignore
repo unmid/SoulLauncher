@@ -31,3 +31,6 @@
 /src-tauri/soul-updater.key
 
 /preview2.log
+
+# Soul Client pack build cache
+client/soul-client/.jar-cache/

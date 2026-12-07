@@ -336,7 +336,12 @@ async fn download_archive(
     let mut seen: u64 = 0;
     emit("files", "Downloading the Soul Client pack…".into(), 0, total);
     let stream_result: Result<(), String> = async {
-        while let Some(chunk) = stream.next().await {
+        loop {
+            // A stalled connection must fail, not freeze the install forever.
+            let next = tokio::time::timeout(std::time::Duration::from_secs(45), stream.next())
+                .await
+                .map_err(|_| "Download stalled (no data for 45s) — check your connection".to_string())?;
+            let Some(chunk) = next else { break };
             let chunk = chunk.map_err(|e| e.to_string())?;
             seen = seen.saturating_add(chunk.len() as u64);
             if seen > MAX_ARCHIVE_BYTES {
@@ -357,6 +362,103 @@ async fn download_archive(
     }
     tokio::fs::rename(&tmp, dest).await.map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The Soul Client pack bundled with the installer for this Minecraft version
+/// (resources/client/version-<id>/*.mrpack), if any.
+fn bundled_pack(app: &tauri::AppHandle, id: &str) -> Option<PathBuf> {
+    use tauri::Manager;
+    if !valid_id(id) {
+        return None;
+    }
+    let dir = app.path().resource_dir().ok()?.join("client").join(format!("version-{id}"));
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_file() && p.extension().map(|x| x == "mrpack").unwrap_or(false))
+}
+
+fn is_mrpack(path: &PathBuf) -> bool {
+    std::fs::File::open(path)
+        .ok()
+        .and_then(|f| zip::ZipArchive::new(std::io::BufReader::new(f)).ok())
+        .map(|mut z| z.by_name("modrinth.index.json").is_ok())
+        .unwrap_or(false)
+}
+
+/// "sodium-fabric-0.8.12+mc1.21.11.jar" -> "Sodium": readable names for the
+/// launcher's content list, from the curated titles when they match.
+fn pack_title(file_name: &str) -> String {
+    const KNOWN: &[(&str, &str)] = &[
+        ("sodium-extra", "Sodium Extra"), ("sodium", "Sodium"), ("lithium", "Lithium"),
+        ("ferritecore", "FerriteCore"), ("modernfix", "ModernFix"), ("entityculling", "Entity Culling"),
+        ("immediatelyfast", "ImmediatelyFast"), ("badoptimizations", "BadOptimizations"),
+        ("dynamic-fps", "Dynamic FPS"), ("dynamicfps", "Dynamic FPS"), ("scalablelux", "ScalableLux"),
+        ("particle_core", "Particle Core"), ("cull-fewer-leaves", "Cull Fewer Leaves"), ("gnetum", "Gnetum"),
+        ("ixeris", "Ixeris"), ("debugify", "Debugify"), ("notenoughcrashes", "Not Enough Crashes"),
+        ("modelfix", "Model Gap Fix"), ("iris", "Iris Shaders"), ("zoomify", "Zoomify"),
+        ("lambdynamiclights", "LambDynamicLights"), ("continuity", "Continuity"),
+        ("entity_model_features", "Entity Model Features"), ("entity_texture_features", "Entity Texture Features"),
+        ("fastquit", "FastQuit"), ("modmenu", "Mod Menu"), ("fabric-api", "Fabric API"),
+        ("fabric-language-kotlin", "Fabric Language Kotlin"), ("fzzy_config", "Fzzy Config"),
+        ("cloth-config", "Cloth Config API"), ("yet_another_config_lib", "YetAnotherConfigLib"),
+    ];
+    let lower = file_name.to_lowercase();
+    KNOWN
+        .iter()
+        .find(|(prefix, _)| lower.starts_with(prefix))
+        .map(|(_, title)| title.to_string())
+        .unwrap_or_else(|| file_name.trim_end_matches(".jar").to_string())
+}
+
+/// Install a Soul Client `.mrpack`: pinned, hash-checked public mods plus the
+/// Soul UI/HUD jars in overrides — the same pipeline as modpack installs.
+async fn install_mrpack(
+    app: &tauri::AppHandle,
+    http: reqwest::Client,
+    root: &PathBuf,
+    space: &Space,
+    archive: &PathBuf,
+    emit: std::sync::Arc<dyn Fn(&str, String, u64, u64) + Send + Sync>,
+) {
+    let label = space.name.clone();
+    let fail = |message: String| {
+        emit("error", message.clone(), 0, 0);
+        crate::record_log(app, root, "error", "soulclient", &message);
+    };
+    let bytes = match std::fs::read(archive) {
+        Ok(b) => b,
+        Err(e) => return fail(format!("Couldn't read the Soul Client pack: {e}")),
+    };
+    let mut plan = match crate::modpack::plan_from_mrpack(&bytes) {
+        Ok(p) => p,
+        Err(e) => return fail(format!("The Soul Client pack is damaged: {e}")),
+    };
+    let progress_emit = emit.clone();
+    let progress_label = label.clone();
+    let progress: std::sync::Arc<dyn Fn(u64, u64) + Send + Sync> = std::sync::Arc::new(move |done, total| {
+        progress_emit("files", format!("Setting up {progress_label}"), done, total)
+    });
+    let result = crate::modpack::install_plan_files(root, http, &space.id, &plan, progress).await;
+    let mut records = crate::modpack::records_for_plan(&plan);
+    plan.cleanup();
+    if let Err(e) = result {
+        return fail(format!("{label} couldn't finish installing: {e}"));
+    }
+    for r in records.iter_mut() {
+        r.title = pack_title(&r.file_name);
+        r.project_id = format!("soul:{}:{}", space.mc_version, r.file_name);
+        r.version_number = "included".into();
+    }
+    let count = records.len();
+    let _ = spaces::modify_space(root, &space.id, |slot| {
+        slot.mods.retain(|m| !m.project_id.starts_with("soul:"));
+        slot.mods.extend(records);
+        Ok(())
+    });
+    crate::record_log(app, root, "info", "soulclient", &format!("{label} ready ({count} mods)"));
+    emit("ready", format!("{label} is ready — press Play"), 0, 0);
 }
 
 /// Create the Space for a Soul Client install, then fill it in the
@@ -383,14 +485,17 @@ pub async fn install(
     // A local build in <data>/client/<zip path> is used as-is (offline /
     // self-hosted); otherwise fail before creating anything when the build
     // was never uploaded to the repo.
-    let local_zip = {
+    // The pack shipped inside this launcher build wins: it's pinned and
+    // tested with exactly this launcher, and works offline. Then a local
+    // copy in the data folder, then the repo.
+    let local_zip = bundled_pack(&app, &entry.id).or_else(|| {
         // Accept both <data>/client/version-x/... (a copied client folder)
         // and <data>/client/version-x/... with the full zip path preserved.
         let rel = entry.zip.trim_start_matches('/').trim_start_matches("client/");
         [root.join("client").join(rel), root.join(entry.zip.trim_matches('/'))]
             .into_iter()
             .find(|p| p.is_file())
-    };
+    });
     if local_zip.is_none() {
         http.head(&zip_url)
             .send()
@@ -430,9 +535,11 @@ pub async fn install(
         shortcut: None,
     };
     let _ = std::fs::create_dir_all(spaces::space_dir(&root, &space.id));
-    let mut all = spaces::load_spaces(&root);
-    all.push(space.clone());
-    spaces::save_spaces(&root, &all)?;
+    let saved = space.clone();
+    spaces::modify_spaces(&root, |all| {
+        all.push(saved);
+        Ok(())
+    })?;
 
     let sid = space.id.clone();
     let emit_start = {
@@ -512,9 +619,14 @@ async fn client_install_worker(
             crate::record_log(&app, &root, "error", "soulclient", &message);
             return;
         }
-    } else if let Err(e) = download_archive(&http, &zip_url, &archive_path, download_emit).await {
+    } else if let Err(e) = download_archive(&http, &zip_url, &archive_path, download_emit.clone()).await {
         emit("error", e.clone(), 0, 0);
         crate::record_log(&app, &root, "error", "soulclient", &e);
+        return;
+    }
+
+    if is_mrpack(&archive_path) {
+        install_mrpack(&app, http, &root, &space, &archive_path, download_emit).await;
         return;
     }
 
@@ -553,7 +665,10 @@ async fn client_install_worker(
 
     let mut installed: Vec<SpaceMod> = bundle.included;
     let mut failed: Vec<String> = Vec::new();
-    if !bundle.manifest.bundle_included {
+    // Legacy zips mark "bundleIncluded" when they carry the custom Soul jars,
+    // but the public mods (Fabric API, Sodium…) still have to be installed:
+    // skipping them left a Space that couldn't even start.
+    {
         for (i, m) in bundle.manifest.mods.iter().enumerate() {
             emit(
                 "files",
@@ -585,14 +700,14 @@ async fn client_install_worker(
 
     let installed_count = {
         let installed_count = installed.len();
-        let mut all = spaces::load_spaces(&root);
-        if let Some(slot) = all.iter_mut().find(|s| s.id == sid) {
+        let ram = bundle.manifest.ram_gb;
+        let _ = spaces::modify_space(&root, &sid, |slot| {
             slot.mods.append(&mut installed);
             if slot.ram_gb.is_none() {
-                slot.ram_gb = bundle.manifest.ram_gb;
+                slot.ram_gb = ram;
             }
-            let _ = spaces::save_spaces(&root, &all);
-        }
+            Ok(())
+        });
         installed_count
     };
 

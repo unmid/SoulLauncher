@@ -119,8 +119,69 @@ class PickerBoundary extends Component {
   }
 }
 
+/* One-click Soul Client: picks the newest build, creates the Space, selects it. */
+function SoulClientCard({ onInstalled, notify }) {
+  const [builds, setBuilds] = useState([])
+  const [pick, setPick] = useState(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let alive = true
+    api.listSoulClients()
+      .then((list) => {
+        if (!alive) return
+        const sorted = [...(list || [])].sort((a, b) => cmpVersion(b.mcVersion, a.mcVersion))
+        setBuilds(sorted)
+        setPick((cur) => cur || sorted[0]?.id || null)
+      })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
+  if (!builds.length) return null
+  const install = async () => {
+    if (!pick || busy) return
+    setBusy(true)
+    try {
+      const space = await api.installSoulClient(pick)
+      notify('Setting up Soul Client — press Play when the card is ready')
+      onInstalled(space.id)
+    } catch (e) {
+      notify(String(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="soul-card">
+      <span className="soul-card-logo"><SpaceIcon name="soul" size={40} /></span>
+      <span className="soul-card-text">
+        <span className="soul-card-title">Soul Client</span>
+        <span className="soul-card-sub">FPS-tuned Minecraft · minimal HUD · Right Shift menu</span>
+      </span>
+      <select className="soul-card-select" value={pick || ''} onChange={(e) => setPick(e.target.value)} disabled={busy} aria-label="Minecraft version">
+        {builds.map((b) => <option key={b.id} value={b.id}>Minecraft {b.mcVersion}</option>)}
+      </select>
+      <button className="btn btn-primary" onClick={install} disabled={busy || !pick}>
+        {busy ? <span className="mini-spinner" /> : <><IconRocket size={16} /> Get it</>}
+      </button>
+    </section>
+  )
+}
+
+function cmpVersion(a, b) {
+  const pa = String(a).split('.').map((x) => parseInt(x, 10) || 0)
+  const pb = String(b).split('.').map((x) => parseInt(x, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0)
+    if (d !== 0) return d
+  }
+  return 0
+}
+
+const isSoulSpace = (s) => s.icon === 'soul' || (s.mods || []).some((m) => String(m.projectId || '').startsWith('soul:'))
+
 export default function HomePage({ settings, spaces, selectedSpace, selectSpace, play, progress, openWizard, refreshSpaces, notify }) {
   const [packBusy, setPackBusy] = useState(false)
+  const hasSoul = spaces.some(isSoulSpace)
   const importModpack = async () => {
     try {
       const path = await openFileDialog({ title: 'Install a modpack', filters: [{ name: 'Modpack', extensions: ['mrpack', 'zip'] }], multiple: false })
@@ -164,6 +225,10 @@ export default function HomePage({ settings, spaces, selectedSpace, selectSpace,
             </div>
           </section>
         ) : null}
+
+        {!hasSoul && (
+          <SoulClientCard notify={notify} onInstalled={(id) => { refreshSpaces(); safeSelect(id) }} />
+        )}
 
         <div className="home-dock">
           {spaces.length > 0 ? (

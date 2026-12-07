@@ -3,7 +3,7 @@
   "id": "soulhud",
   "version": "${version}",
   "name": "Soul HUD",
-  "description": "A minimal Soul Client HUD: FPS, coordinates and ping, toggled with a keybind.",
+  "description": "Soul Client HUD: draggable minimal modules (FPS, CPS, keystrokes, coordinates, armor, ping, clock, server) with a layout editor. F6 toggles.",
   "authors": [
     "Soul Client"
   ],
@@ -13,6 +13,9 @@
   "license": "GPL-3.0-only",
   "icon": "assets/soulhud/icon.png",
   "environment": "client",
+  "mixins": [
+    "soulhud.mixins.json"
+  ],
   "entrypoints": {
     "client": [
       "dev.soulclient.hud.SoulHud"
@@ -22,6 +25,6 @@
     "fabricloader": ">=0.16.0",
     "fabric-api": "*",
     "minecraft": "${mc}",
-    "java": ">=21"
+    "java": ">=17"
   }
 }

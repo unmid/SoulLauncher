@@ -23,4 +23,10 @@ public final class SoulGfx {
     public static void scale(DrawContext ctx, float sx, float sy) {
         ctx.getMatrices().scale(sx, sy, 1f);
     }
+
+    /** Vanilla menu background (blur in-world, panorama/dirt otherwise). */
+    public static void background(net.minecraft.client.gui.screen.Screen s, DrawContext ctx,
+                                  int mouseX, int mouseY, float delta) {
+        s.renderBackground(ctx, mouseX, mouseY, delta);
+    }
 }

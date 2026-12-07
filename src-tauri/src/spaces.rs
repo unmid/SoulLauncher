@@ -116,20 +116,49 @@ pub fn categories_path(root: &PathBuf) -> PathBuf {
     root.join("categories.json")
 }
 
+/// One lock for spaces.json and one for categories.json. Every write goes
+/// through `modify_*`, so concurrent commands (a mod install finishing while
+/// a modpack installs in the background, a launch recording "last played"...)
+/// can never drop each other's changes.
+static SPACES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CATEGORIES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn load_categories(root: &PathBuf) -> Vec<SpaceCategory> {
+    let _g = CATEGORIES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     crate::store::load_json(&categories_path(root)).unwrap_or_default()
 }
 
-pub fn save_categories(root: &PathBuf, cats: &[SpaceCategory]) -> Result<(), String> {
-    crate::store::save_json(&categories_path(root), &cats.to_vec())
+pub fn modify_categories<R>(
+    root: &PathBuf,
+    f: impl FnOnce(&mut Vec<SpaceCategory>) -> Result<R, String>,
+) -> Result<R, String> {
+    crate::store::update_json(&CATEGORIES_LOCK, &categories_path(root), f)
 }
 
 pub fn load_spaces(root: &PathBuf) -> Vec<Space> {
+    let _g = SPACES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     crate::store::load_json(&spaces_path(root)).unwrap_or_default()
 }
 
-pub fn save_spaces(root: &PathBuf, spaces: &[Space]) -> Result<(), String> {
-    crate::store::save_json(&spaces_path(root), &spaces.to_vec())
+/// Atomically load, change and save the Space list. Do NOT call
+/// `load_spaces`/`modify_spaces` from inside `f` (the lock isn't re-entrant).
+pub fn modify_spaces<R>(
+    root: &PathBuf,
+    f: impl FnOnce(&mut Vec<Space>) -> Result<R, String>,
+) -> Result<R, String> {
+    crate::store::update_json(&SPACES_LOCK, &spaces_path(root), f)
+}
+
+/// Change one Space in place; errors when it no longer exists.
+pub fn modify_space<R>(
+    root: &PathBuf,
+    space_id: &str,
+    f: impl FnOnce(&mut Space) -> Result<R, String>,
+) -> Result<R, String> {
+    modify_spaces(root, |all| {
+        let space = all.iter_mut().find(|s| s.id == space_id).ok_or("Space not found")?;
+        f(space)
+    })
 }
 
 /// Every member Space of a category (order preserved as stored).
@@ -150,11 +179,9 @@ pub fn space_mods_dir(root: &PathBuf, space_id: &str) -> PathBuf {
 }
 
 pub fn duplicate_space(root: &PathBuf, id: &str) -> Result<Space, String> {
-    let mut spaces = load_spaces(root);
-    let src = spaces
-        .iter()
+    let src = load_spaces(root)
+        .into_iter()
         .find(|s| s.id == id)
-        .cloned()
         .ok_or("Space not found")?;
 
     let mut copy = src.clone();
@@ -162,19 +189,36 @@ pub fn duplicate_space(root: &PathBuf, id: &str) -> Result<Space, String> {
     copy.name = format!("{} copy", src.name.trim_end_matches(" copy"));
     copy.created_at = now_secs();
     copy.last_played = None;
+    // The copy is a standalone Space: it must not claim the original's
+    // desktop shortcut or silently join its settings-sharing category
+    // (its options.txt / servers.dat links are not copied).
+    copy.shortcut = None;
+    copy.category_id = None;
+    // Per-world datapacks stay with the original (worlds aren't copied).
+    copy.mods.retain(|m| m.world.is_none());
 
-    // Copy the small stuff (mods, configs, resource packs) but not heavy worlds.
+    // Copy the small stuff (mods, configs, resource packs, settings) but not heavy worlds.
     for sub in ["mods", "config", "resourcepacks", "shaderpacks", "datapacks"] {
         let from = space_dir(root, &src.id).join(sub);
         let to = space_dir(root, &copy.id).join(sub);
         if from.exists() {
-            let _ = copy_dir(&from, &to);
+            copy_dir(&from, &to).map_err(|e| format!("Couldn't copy {sub}: {e}"))?;
+        }
+    }
+    // std::fs::copy follows symlinks, so category-linked files become real copies.
+    for file in ["options.txt", "servers.dat"] {
+        let from = space_dir(root, &src.id).join(file);
+        if from.is_file() {
+            let _ = std::fs::copy(&from, space_dir(root, &copy.id).join(file));
         }
     }
 
-    spaces.push(copy.clone());
-    save_spaces(root, &spaces)?;
-    Ok(copy)
+    let saved = copy.clone();
+    modify_spaces(root, |all| {
+        all.push(copy);
+        Ok(())
+    })?;
+    Ok(saved)
 }
 
 fn copy_dir(from: &PathBuf, to: &PathBuf) -> std::io::Result<()> {
@@ -426,6 +470,60 @@ mod tests {
         assert_eq!(parsed.mods.len(), 1);
         assert_eq!(parsed.mods[0].source, "modrinth");
         assert_eq!(parsed.mods[0].project_id, "abc123");
+    }
+
+    fn temp_root() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("soul-spaces-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn concurrent_writers_never_lose_spaces() {
+        let root = temp_root();
+        std::thread::scope(|scope| {
+            for t in 0..8 {
+                let root = &root;
+                scope.spawn(move || {
+                    for i in 0..15 {
+                        let mut s = test_space(vec![]);
+                        s.id = format!("{t}-{i}");
+                        modify_spaces(root, |all| {
+                            all.push(s);
+                            Ok(())
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(load_spaces(&root).len(), 8 * 15);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn damaged_file_recovers_or_refuses_to_overwrite() {
+        let root = temp_root();
+        modify_spaces(&root, |all| {
+            all.push(test_space(vec![]));
+            Ok(())
+        })
+        .unwrap();
+        // Damaged main file: the last good backup is used.
+        std::fs::write(spaces_path(&root), "{ broken").unwrap();
+        assert_eq!(load_spaces(&root).len(), 1);
+        modify_spaces(&root, |all| {
+            assert_eq!(all.len(), 1);
+            Ok(())
+        })
+        .unwrap();
+        // Damaged with no backup: modify must refuse instead of saving an
+        // empty list over the user's data.
+        std::fs::write(spaces_path(&root), "{ broken").unwrap();
+        let _ = std::fs::remove_file(root.join("spaces.json.bak"));
+        assert!(modify_spaces(&root, |_| Ok(())).is_err());
+        assert_eq!(std::fs::read_to_string(spaces_path(&root)).unwrap(), "{ broken");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

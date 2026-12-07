@@ -360,6 +360,7 @@ export default function App() {
         }
       }
       if (p.stage === 'stopped') {
+        if (/crashed/i.test(p.message || '')) notify(p.message, 'error')
         musicCtl.current.unduck()
         refreshSpaces()
         import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().show().then(() => getCurrentWindow().setFocus())).catch(() => {})

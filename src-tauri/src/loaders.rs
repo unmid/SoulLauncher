@@ -5,7 +5,7 @@
 use serde_json::Value;
 use std::path::PathBuf;
 
-pub const LOADER_KINDS: [&str; 6] = ["vanilla", "fabric", "quilt", "forge", "neoforge", "optifine"];
+pub const LOADER_KINDS: [&str; 7] = ["vanilla", "fabric", "legacyfabric", "quilt", "forge", "neoforge", "optifine"];
 
 // ---------------------------------------------------------------------------
 // Fabric
@@ -87,6 +87,65 @@ fn cached_loader_profile(root: &PathBuf, kind: &str, mc: &str, loader: &str) -> 
         }
     }
     None
+}
+
+// ---------------------------------------------------------------------------
+// Legacy Fabric (Minecraft 1.13.2 and older, e.g. 1.8.9). Same loader and the
+// same profile format as Fabric, served by Legacy Fabric's own meta.
+
+pub async fn legacy_fabric_loader_versions(http: &reqwest::Client, mc: &str) -> Result<Vec<String>, String> {
+    let url = format!("https://meta.legacyfabric.net/v2/versions/loader/{mc}");
+    let v: Value = http
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| e.get("loader").and_then(|l| l.get("version")).and_then(|x| x.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+pub async fn install_legacy_fabric(
+    http: &reqwest::Client,
+    root: &PathBuf,
+    mc: &str,
+    loader: &str,
+) -> Result<String, String> {
+    let url = format!("https://meta.legacyfabric.net/v2/versions/loader/{mc}/{loader}/profile/json");
+    let cached = || cached_loader_profile(root, "fabric", mc, loader);
+    let fetched: Result<Value, String> = match http.get(&url).timeout(std::time::Duration::from_secs(25)).send().await {
+        Ok(response) => match response.error_for_status() {
+            Ok(response) => response.json().await.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        },
+        Err(e) => Err(e.to_string()),
+    };
+    let json = match fetched {
+        Ok(value) if valid_loader_profile(&value) => value,
+        Ok(_) => cached().map(|(_, value)| value).ok_or("Legacy Fabric returned an incomplete launch profile".to_string())?,
+        Err(error) => cached().map(|(_, value)| value).ok_or_else(|| format!("Couldn't reach Legacy Fabric metadata: {error}"))?,
+    };
+    let id = json
+        .get("id")
+        .and_then(|x| x.as_str())
+        .unwrap_or(&format!("fabric-loader-{loader}-{mc}"))
+        .to_string();
+    crate::mojang::save_version_json(root, &id, &json)?;
+    Ok(id)
+}
+
+/// Official Fabric supports Minecraft 1.14+; anything older is Legacy Fabric.
+pub fn needs_legacy_fabric(mc: &str) -> bool {
+    let mut parts = mc.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    matches!((parts.next(), parts.next()), (Some(1), Some(minor)) if minor < 14)
 }
 
 // ---------------------------------------------------------------------------
@@ -204,8 +263,13 @@ pub async fn neoforge_versions(http: &reqwest::Client, mc: &str) -> Result<Vec<S
         versions.truncate(24);
         return Ok(versions);
     }
-    // NeoForge version "21.1.x" targets Minecraft "1.21.1".
-    let prefix = mc.trim_start_matches("1.");
+    // NeoForge version "21.1.x" targets Minecraft "1.21.1", and "21.0.x"
+    // targets "1.21" (no patch number) — not every "21.*" build.
+    let prefix = match mc.strip_prefix("1.") {
+        Some(rest) if !rest.contains('.') => format!("{rest}.0"),
+        Some(rest) => rest.to_string(),
+        None => mc.to_string(),
+    };
     let url = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml";
     let text = http
         .get(url)
@@ -332,8 +396,17 @@ pub async fn install_neoforge(
 }
 
 async fn download_file(http: &reqwest::Client, url: &str, dest: &PathBuf) -> Result<(), String> {
+    // A cached installer is only trusted when it is a readable jar: a
+    // truncated or error-page download used to break that loader forever.
     if dest.exists() {
-        return Ok(());
+        let ok = std::fs::File::open(dest)
+            .ok()
+            .map(|f| zip::ZipArchive::new(f).is_ok())
+            .unwrap_or(false);
+        if ok {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(dest);
     }
     if let Some(p) = dest.parent() {
         let _ = std::fs::create_dir_all(p);
@@ -349,7 +422,14 @@ async fn download_file(http: &reqwest::Client, url: &str, dest: &PathBuf) -> Res
     .await
     .map_err(|_| "download took too long (connection died?)".to_string())?
     .map_err(|e| e.to_string())?;
-    std::fs::write(dest, bytes).map_err(|e| e.to_string())
+    if zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).is_err() {
+        return Err(format!("The server sent a broken installer for {url}"));
+    }
+    let mut tmp_name = dest.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    tmp_name.push(".part");
+    let tmp = dest.with_file_name(tmp_name);
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, dest).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -604,10 +684,40 @@ fn find_installed_loader(root: &PathBuf, mc: &str, kind: &str, ver: &str) -> Opt
         let Ok(profile) = serde_json::from_str::<Value>(&raw) else { continue; };
         let id = profile.get("id").and_then(|v| v.as_str()).unwrap_or(&folder).to_lowercase();
         let inherits = profile.get("inheritsFrom").and_then(|v| v.as_str()).unwrap_or("");
-        if id.contains(&kind.to_lowercase()) && id.contains(&ver.to_lowercase())
+        // The legacy NeoForge 1.20.1 line installs under a "forge" id.
+        let kind_ok = id.contains(&kind.to_lowercase()) || (kind == "neoforge" && mc == "1.20.1" && id.contains("forge"));
+        if kind_ok && contains_version(&id, &ver.to_lowercase())
             && (inherits == mc || id.starts_with(&format!("{mc}-{kind}")) || folder.to_lowercase().starts_with(&format!("{mc}-{kind}"))) {
             return Some(folder);
         }
     }
     None
+}
+
+/// `ver` appears in `id` as a whole version, not as the prefix of a longer
+/// one: "21.1.1" must not match "neoforge-21.1.10".
+fn contains_version(id: &str, ver: &str) -> bool {
+    if ver.is_empty() {
+        return false;
+    }
+    id.match_indices(ver).any(|(i, _)| {
+        let before = id[..i].chars().last();
+        let after = id[i + ver.len()..].chars().next();
+        let boundary = |c: Option<char>| c.map(|c| !c.is_ascii_digit() && c != '.').unwrap_or(true);
+        boundary(before) && boundary(after)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contains_version;
+
+    #[test]
+    fn loader_versions_match_whole() {
+        assert!(contains_version("neoforge-21.1.10", "21.1.10"));
+        assert!(!contains_version("neoforge-21.1.10", "21.1.1"));
+        assert!(contains_version("1.20.1-forge-47.2.0", "47.2.0"));
+        assert!(!contains_version("1.20.1-forge-47.2.01", "47.2.0"));
+        assert!(contains_version("1.7.10-forge10.13.4.1614-1.7.10", "10.13.4.1614"));
+    }
 }

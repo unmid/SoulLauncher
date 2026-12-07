@@ -83,6 +83,19 @@ pub async fn prepare_and_launch(
             space.loader_version = Some(loader_ver.clone());
             crate::loaders::install_fabric(&http, &root, &space.mc_version, &loader_ver).await?
         }
+        "legacyfabric" => {
+            let loader_ver = match &space.loader_version {
+                Some(v) => v.clone(),
+                None => {
+                    let list = crate::loaders::legacy_fabric_loader_versions(&http, &space.mc_version).await?;
+                    list.first()
+                        .cloned()
+                        .ok_or("Legacy Fabric isn't available for this Minecraft version")?
+                }
+            };
+            space.loader_version = Some(loader_ver.clone());
+            crate::loaders::install_legacy_fabric(&http, &root, &space.mc_version, &loader_ver).await?
+        }
         "quilt" => {
             let loader_ver = match &space.loader_version {
                 Some(v) => v.clone(),
@@ -300,8 +313,12 @@ pub async fn prepare_and_launch(
     };
 
     // -- 6. extract natives ---------------------------------------------------
+    // Fresh every launch: the folder is per Space, not per version, so after
+    // a version change the old LWJGL DLLs would otherwise stay (they were
+    // never overwritten) and crash the game with a native mismatch.
     let natives_dir = space_root.join("natives");
-    let _ = std::fs::create_dir_all(&natives_dir);
+    let _ = std::fs::remove_dir_all(&natives_dir);
+    std::fs::create_dir_all(&natives_dir).map_err(|e| format!("Couldn't prepare the natives folder: {e}"))?;
     for (jar, exclude) in &natives {
         extract_natives(jar, &natives_dir, exclude).await?;
     }
@@ -446,7 +463,9 @@ async fn extract_natives(
             if exclude.iter().any(|ex| name.starts_with(ex)) || name.starts_with("META-INF") {
                 continue;
             }
-            let out_path = dest.join(&name);
+            // Never let an archive entry write outside the natives folder.
+            let Some(rel) = entry.enclosed_name() else { continue };
+            let out_path = dest.join(rel);
             if let Some(parent) = out_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -516,18 +535,22 @@ async fn run_java(
 fn read_game_stream<R: std::io::Read + Send + 'static>(reader: R, stream: &'static str, path: PathBuf, emit: Arc<ProgressFn>) {
     use std::io::{BufRead, BufReader, Write};
     let mut input = BufReader::new(reader);
-    let mut line = String::new();
+    // Raw bytes: a game printing non-UTF-8 (Windows code page output from
+    // a crashing JVM) made read_line fail and silently stopped the log.
+    let mut line: Vec<u8> = Vec::new();
+    // One handle for the whole session instead of reopening per line.
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok();
     loop {
         line.clear();
-        match input.read_line(&mut line) {
+        match input.read_until(b'\n', &mut line) {
             Ok(0) => break,
             Ok(_) => {
-                let text = line.trim_end_matches(['\r', '\n']).to_string();
+                let text = String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']).to_string();
                 if text.is_empty() {
                     continue;
                 }
-                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                    let _ = writeln!(file, "[{stream}] {text}");
+                if let Some(f) = file.as_mut() {
+                    let _ = writeln!(f, "[{stream}] {text}");
                 }
                 // The app logger records this event while the React shell
                 // ignores the synthetic progress stage named `log`.
