@@ -1,44 +1,56 @@
 {
-    "versions":  [
-                     {
-                         "id":  "1.20.1",
-                         "name":  "Soul Client 1.20.1",
-                         "mcVersion":  "1.20.1",
-                         "loaderVersion":  "0.19.5",
-                         "zip":  "client/version-1.20.1/soul-client-1-20-1.mrpack",
-                         "modCount":  25,
-                         "released":  "2026-12-01",
-                         "notes":  "23 performance and quality-of-life mods, the minimal Soul UI and draggable HUD modules."
-                     },
-                     {
-                         "id":  "1.21.1",
-                         "name":  "Soul Client 1.21.1",
-                         "mcVersion":  "1.21.1",
-                         "loaderVersion":  "0.19.5",
-                         "zip":  "client/version-1.21.1/soul-client-1-21-1.mrpack",
-                         "modCount":  28,
-                         "released":  "2026-12-01",
-                         "notes":  "26 performance and quality-of-life mods, the minimal Soul UI and draggable HUD modules."
-                     },
-                     {
-                         "id":  "1.21.10",
-                         "name":  "Soul Client 1.21.10",
-                         "mcVersion":  "1.21.10",
-                         "loaderVersion":  "0.19.5",
-                         "zip":  "client/version-1.21.10/soul-client-1-21-10.mrpack",
-                         "modCount":  26,
-                         "released":  "2026-12-01",
-                         "notes":  "24 performance and quality-of-life mods, the minimal Soul UI and draggable HUD modules."
-                     },
-                     {
-                         "id":  "1.21.11",
-                         "name":  "Soul Client 1.21.11",
-                         "mcVersion":  "1.21.11",
-                         "loaderVersion":  "0.19.5",
-                         "zip":  "client/version-1.21.11/soul-client-1-21-11.mrpack",
-                         "modCount":  27,
-                         "released":  "2026-12-01",
-                         "notes":  "25 performance and quality-of-life mods, the minimal Soul UI and draggable HUD modules."
-                     }
-                 ]
+  "versions": [
+    {
+      "id": "1.8.9",
+      "name": "Soul Client 1.8.9",
+      "mcVersion": "1.8.9",
+      "loader": "ornithe",
+      "loaderVersion": "0.19.5",
+      "featured": true,
+      "zip": "client/version-1.8.9/soul-client-1-8-9.mrpack",
+      "modCount": 8,
+      "released": "2026-12-23",
+      "notes": "PvP client with an FPS engine, a clean HUD and Hypixel tools."
+    },
+    {
+      "id": "1.20.1",
+      "name": "Soul Client 1.20.1",
+      "mcVersion": "1.20.1",
+      "loaderVersion": "0.19.5",
+      "zip": "client/version-1.20.1/soul-client-1-20-1.mrpack",
+      "modCount": 25,
+      "released": "2026-12-01",
+      "notes": "23 performance and quality-of-life mods, the minimal Soul UI and draggable HUD modules."
+    },
+    {
+      "id": "1.21.1",
+      "name": "Soul Client 1.21.1",
+      "mcVersion": "1.21.1",
+      "loaderVersion": "0.19.5",
+      "zip": "client/version-1.21.1/soul-client-1-21-1.mrpack",
+      "modCount": 28,
+      "released": "2026-12-01",
+      "notes": "26 performance and quality-of-life mods, the minimal Soul UI and draggable HUD modules."
+    },
+    {
+      "id": "1.21.10",
+      "name": "Soul Client 1.21.10",
+      "mcVersion": "1.21.10",
+      "loaderVersion": "0.19.5",
+      "zip": "client/version-1.21.10/soul-client-1-21-10.mrpack",
+      "modCount": 26,
+      "released": "2026-12-01",
+      "notes": "24 performance and quality-of-life mods, the minimal Soul UI and draggable HUD modules."
+    },
+    {
+      "id": "1.21.11",
+      "name": "Soul Client 1.21.11",
+      "mcVersion": "1.21.11",
+      "loaderVersion": "0.19.5",
+      "zip": "client/version-1.21.11/soul-client-1-21-11.mrpack",
+      "modCount": 27,
+      "released": "2026-12-01",
+      "notes": "25 performance and quality-of-life mods, the minimal Soul UI and draggable HUD modules."
+    }
+  ]
 }

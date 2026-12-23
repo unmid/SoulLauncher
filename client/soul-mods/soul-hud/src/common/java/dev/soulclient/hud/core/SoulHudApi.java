@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -22,7 +24,12 @@ public final class SoulHudApi {
     }
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final List<HudModule> MODULES = Modules.all();
+    private static final List<HudModule> MODULES = new ArrayList<>(Modules.all());
+
+    /** Adds version-specific modules. Call before the first frame, so their saved layout loads too. */
+    public static void register(HudModule... extra) {
+        MODULES.addAll(Arrays.asList(extra));
+    }
 
     /** Master switch (F6). */
     public static boolean visible = true;

@@ -13,8 +13,8 @@ public final class HudStyle {
     public static final int KEY_DOWN_TEXT = 0xFF0B0F16;
 
     /** Soul teal by default; any ARGB the user picks otherwise. */
-    public static final int[] ACCENTS = {0xFF5EEAD4, 0xFF38BDF8, 0xFFA78BFA, 0xFFFB7185, 0xFFFBBF24, 0xFFFFFFFF};
-    public static final String[] ACCENT_NAMES = {"Soul", "Sky", "Violet", "Rose", "Amber", "White"};
+    public static final int[] ACCENTS = {0xFF5EEAD4, 0xFF38BDF8, 0xFFA78BFA, 0xFFFB7185, 0xFFFBBF24, 0xFFFFFFFF, 0xFFA8A8A8};
+    public static final String[] ACCENT_NAMES = {"Soul", "Sky", "Violet", "Rose", "Amber", "White", "Grey"};
 
     public static boolean background = true;
     public static boolean shadow = true;

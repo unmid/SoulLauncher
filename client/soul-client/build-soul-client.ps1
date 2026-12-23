@@ -274,7 +274,9 @@ foreach ($mc in $McVersions) {
   }
 }
 
-Write-JsonFile (Join-Path $Repo 'versions.json') ([ordered]@{ versions = $Versions }) 4
+# 1.8.9 is built by build-soul-189.py; keep its entry, first in the list.
+$Pvp = @((Get-Content (Join-Path $Repo 'versions.json') -Raw -Encoding UTF8 | ConvertFrom-Json).versions | Where-Object { $_.id -eq '1.8.9' })
+Write-JsonFile (Join-Path $Repo 'versions.json') ([ordered]@{ versions = @($Pvp) + $Versions }) 4
 Write-Host 'Wrote client/versions.json'
 Remove-Item $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host 'Done.'

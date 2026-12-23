@@ -1,0 +1,19 @@
+{
+	"schemaVersion": 1,
+	"id": "soulclient-pvp",
+	"version": "${version}",
+	"name": "Soul Client",
+	"description": "The Soul Client for Minecraft 1.8.9: home screen, HUD, PvP and Hypixel features.",
+	"authors": ["Soul"],
+	"license": "GPL-3.0-only",
+	"icon": "assets/soulclient/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.soulclient.pvp.SoulPvp"]
+	},
+	"mixins": ["soulclient.mixins.json"],
+	"depends": {
+		"fabricloader": ">=0.17.3",
+		"minecraft": "1.8.9"
+	}
+}

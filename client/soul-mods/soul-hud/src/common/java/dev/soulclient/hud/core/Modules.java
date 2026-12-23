@@ -220,7 +220,7 @@ public final class Modules {
         }
 
         private static void key(HudGfx g, int x, int y, int w, int h, String label, boolean down) {
-            g.fill(x, y, x + w, y + h, down ? HudStyle.KEY_DOWN : HudStyle.KEY_BG);
+            g.box(x, y, x + w, y + h, down ? HudStyle.KEY_DOWN : HudStyle.KEY_BG);
             int tx = x + (w - g.width(label)) / 2;
             int ty = y + (h - 8) / 2;
             g.text(label, tx, ty, down ? HudStyle.KEY_DOWN_TEXT : HudStyle.TEXT, !down && HudStyle.shadow);
@@ -241,7 +241,7 @@ public final class Modules {
             key(g, x + half + GAP, row3, half, 16, r > 0 ? r + " CPS" : "RMB", d.use());
             int row4 = row3 + 16 + GAP;
             int full = K * 3 + GAP * 2;
-            g.fill(x, row4, x + full, row4 + 9, d.jump() ? HudStyle.KEY_DOWN : HudStyle.KEY_BG);
+            g.box(x, row4, x + full, row4 + 9, d.jump() ? HudStyle.KEY_DOWN : HudStyle.KEY_BG);
             g.fill(x + full / 2 - 9, row4 + 4, x + full / 2 + 9, row4 + 5,
                     d.jump() ? HudStyle.KEY_DOWN_TEXT : HudStyle.TEXT);
         }

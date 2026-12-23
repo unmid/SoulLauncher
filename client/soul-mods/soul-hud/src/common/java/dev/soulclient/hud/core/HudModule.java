@@ -13,9 +13,9 @@ public abstract class HudModule {
     public final String id;
     public final String name;
     public final String description;
-    public final boolean defaultEnabled;
-    private final int defaultPxX;
-    private final int defaultPxY;
+    public boolean defaultEnabled;
+    private int defaultPxX;
+    private int defaultPxY;
 
     public boolean enabled;
     /** NaN = "use the default spot". */
@@ -35,6 +35,14 @@ public abstract class HudModule {
         this.defaultEnabled = enabled;
         this.defaultPxX = pxX;
         this.defaultPxY = pxY;
+        reset();
+    }
+
+    /** Change the defaults; for clients whose screen is laid out differently. */
+    public final void defaults(boolean enabled, int pxX, int pxY) {
+        defaultEnabled = enabled;
+        defaultPxX = pxX;
+        defaultPxY = pxY;
         reset();
     }
 
@@ -82,7 +90,7 @@ public abstract class HudModule {
     /** Flat translucent box: the whole visual language of the HUD. */
     protected static void box(HudGfx g, int x, int y, int w, int h) {
         if (HudStyle.background) {
-            g.fill(x, y, x + w, y + h, HudStyle.BG);
+            g.box(x, y, x + w, y + h, HudStyle.BG);
         }
     }
 
