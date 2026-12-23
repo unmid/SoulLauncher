@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
+import { ACCENTS, accentInk, currentAccent } from './theme.js'
 import { api, avatarUrl } from './api.js'
 import { IconMusic, IconPlay, IconUser, IconSun, IconMoon, IconHome, IconLayers, IconServer, IconGear } from './icons.jsx'
 
@@ -54,13 +55,12 @@ async function loadMusicList() {
 }
 const BROWSER_SETTINGS = {
   ramGb: 4, closeOnPlay: true,
-  extraJvmArgs: '', activeAccountId: null, theme: 'dark', accent: '#5eead4',
+  extraJvmArgs: '', activeAccountId: null, theme: 'dark', accent: '#e6e6e6', autoUpdateMods: true,
   music: false, musicVolume: 0.35, animations: true, wallpapers: true, optimizeMode: 'off',
   optimizeAuto: false, optimizeRenderDistance: 10, selectedSpaceId: null,
 }
 const DESKTOP_RUNTIME = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__)
 
-const PALE_ACCENTS = ['#5eead4', '#38bdf8', '#fbbf24', '#fb7185', '#34d399', '#a78bfa', '#f87171', '#2dd4bf']
 
 export default function App() {
   const [ready, setReady] = useState(false)
@@ -81,8 +81,9 @@ export default function App() {
 
   const notify = useCallback((message, kind = 'ok') => {
     const id = ++toastId.current
-    setToasts((t) => [...t, { id, message: String(message).slice(0, 220), kind }])
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200)
+    setToasts((t) => [...t, { id, message: String(message).slice(0, 420), kind }])
+    // Long messages explain something: leave time to read them.
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), Math.max(4200, String(message).length * 65))
   }, [])
 
   const refreshSpaces = useCallback(async () => {
@@ -154,10 +155,10 @@ export default function App() {
         const { check } = await import('@tauri-apps/plugin-updater')
         const update = await check()
         if (!update || cancelled) return
-        notify(`Update available — downloading Soul Launcher v${update.version}…`)
+        notify(`Downloading Soul Launcher v${update.version}…`)
         await update.downloadAndInstall()
         if (cancelled) return
-        notify(`Updated to v${update.version} — restarting Soul Launcher…`)
+        notify(`Updated to v${update.version}, restarting…`)
         const { relaunch } = await import('@tauri-apps/plugin-process')
         await relaunch()
       } catch { /* offline, dev build or unsigned bundle — stay silent */ }
@@ -186,16 +187,10 @@ export default function App() {
   // ---- theming -----------------------------------------------------------
   useEffect(() => {
     if (!settings) return
-    const accent = settings.accent || '#5eead4'
-    if (!PALE_ACCENTS.includes(accent)) {
-      // migrate old accents to the current palette (closest by hue distance in hex)
-      const migrated = migrateAccent(accent)
-      document.documentElement.style.setProperty('--accent', migrated.hex)
-      document.documentElement.style.setProperty('--accent-ink', migrated.ink)
-    } else {
-      document.documentElement.style.setProperty('--accent', accent)
-      document.documentElement.style.setProperty('--accent-ink', accentInk(accent))
-    }
+    let accent = currentAccent(settings.accent)
+    if (accent === ACCENTS[0][0] && settings.theme === 'light') accent = '#1c1c1e'
+    document.documentElement.style.setProperty('--accent', accent)
+    document.documentElement.style.setProperty('--accent-ink', accentInk(accent))
     document.documentElement.classList.toggle('no-anim', settings.animations === false)
     document.body.dataset.theme = settings.theme === 'light' ? 'light' : 'dark'
   }, [settings?.accent, settings?.animations, settings?.theme, settings])
@@ -306,6 +301,16 @@ export default function App() {
         speedRef.current[p.spaceId] = { t: now, done: p.done, speedBps: p.speedBps, etaSec: p.etaSec }
       }
       if (p.stage === 'log') return
+      if (p.stage === 'mods-fixed') { notify(p.message); refreshSpaces() }
+      if (p.stage === 'idle' || p.stage === 'mods-fixed') {
+        setProgress((prev) => {
+          if (prev[p.spaceId]?.stage !== 'mods') return prev
+          const copy = { ...prev }
+          delete copy[p.spaceId]
+          return copy
+        })
+        return
+      }
       if (p.stage === 'ready') {
         // A modpack finished installing in the background.
         delete speedRef.current[p.spaceId]
@@ -321,17 +326,9 @@ export default function App() {
       setProgress((prev) => {
         const next = { ...prev }
         if (p.stage === 'running') {
-          // Keep a short success state so people see that Minecraft really started.
+          // Stays until the game reports "stopped".
           next[p.spaceId] = p
           delete speedRef.current[p.spaceId]
-          setTimeout(() => {
-            setProgress((cur) => {
-              if (cur[p.spaceId]?.stage !== 'running') return cur
-              const copy = { ...cur }
-              delete copy[p.spaceId]
-              return copy
-            })
-          }, 1800)
           return next
         }
         next[p.spaceId] = p
@@ -352,7 +349,7 @@ export default function App() {
       })
       if (p.stage === 'error') notify(p.message, 'error')
       if (p.stage === 'running') {
-        notify('Game started — good luck', 'ok')
+        notify('Game started', 'ok')
         musicCtl.current.duck()
         refreshSpaces()
         if (settings?.closeOnPlay !== false) {
@@ -388,7 +385,7 @@ export default function App() {
   const play = async (space, server = null) => {
     if (!activeAccount) {
       setPage('account')
-      notify('Add an account first — it takes 10 seconds', 'error')
+      notify('Add an account first', 'error')
       return
     }
     setProgress((prev) => ({
@@ -612,24 +609,6 @@ function TitleBar({ title }) {
   )
 }
 
-function accentInk(hex) {
-  // dark ink on light colors, white on dark ones
-  const h = hex.replace('#', '')
-  const r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16)
-  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-  return lum > 0.62 ? '#2b2320' : '#ffffff'
-}
-
-function migrateAccent(old) {
-  const table = {
-    '#5ac8fa': '#38bdf8', '#7d7aff': '#a78bfa', '#ff6482': '#fb7185', '#30d158': '#34d399',
-    '#ffd60a': '#fbbf24', '#ff9f0a': '#5eead4', '#bf5af2': '#a78bfa', '#64d2ff': '#38bdf8',
-    '#f26a3c': '#5eead4', '#3ea1d9': '#38bdf8', '#eeb64d': '#fbbf24', '#ef8fa5': '#fb7185',
-    '#71b06c': '#34d399', '#8d7ae0': '#a78bfa', '#e0503a': '#f87171', '#4fc4b5': '#2dd4bf',
-  }
-  const hex = table[old] || '#5eead4'
-  return { hex, ink: accentInk(hex) }
-}
 
 function fmtMb(bytes) {
   return (bytes / 1048576).toFixed(bytes > 104857600 ? 0 : 1)
@@ -657,6 +636,7 @@ export function progressDetail(p) {
 export function stageText(p) {
   if (!p) return 'Preparing…'
   switch (p.stage) {
+    case 'mods': return 'Checking mods…'
     case 'loader': return 'Setting up the game…'
     case 'java': return 'Getting Java ready…'
     case 'launching': return 'Launching Minecraft…'

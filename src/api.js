@@ -2,7 +2,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open, save } from '@tauri-apps/plugin-dialog'
 
-const loaderVersionCache = new Map()
+const loaderVersionCache = new Map() // key -> { at, list }
+const CACHE_MS = 10 * 60 * 1000
 const isTauriRuntime = () => typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__)
 const SERVER_LIST_URL = 'https://raw.githubusercontent.com/unmid/SoulLauncher/main/serverlist.json'
 const PREVIEW_GAME_VERSIONS = [
@@ -27,7 +28,8 @@ export const api = {
     : Promise.resolve(PREVIEW_GAME_VERSIONS),
   listLoaderVersions: async (loader, mcVersion) => {
     const key = `${loader}:${mcVersion}`
-    if (loaderVersionCache.has(key)) return loaderVersionCache.get(key)
+    const cached = loaderVersionCache.get(key)
+    if (cached && Date.now() - cached.at < CACHE_MS) return cached.list
     if (!isTauriRuntime()) {
       const preview = loader === 'optifine'
         ? ['HD_U_I9', 'HD_U_I8', 'HD_U_I7', 'HD_U_I6', 'HD_U_G8', 'HD_U_G5']
@@ -36,14 +38,14 @@ export const api = {
           : loader === 'neoforge'
             ? ['21.8.31', '21.7.25', '21.1.200', '20.6.139']
             : ['0.17.2', '0.16.14', '0.15.11', '0.14.25']
-      loaderVersionCache.set(key, preview)
+      loaderVersionCache.set(key, { at: Date.now(), list: preview })
       return preview
     }
     const versions = await invoke('list_loader_versions', { loader, mcVersion })
     const list = Array.isArray(versions) ? versions : []
     // Never cache an empty answer: one transient failure (or an offline
     // moment) would hide every version until the app restarts.
-    if (list.length > 0) loaderVersionCache.set(key, list)
+    if (list.length > 0) loaderVersionCache.set(key, { at: Date.now(), list })
     return list
   },
   listInstalledVersions: () => isTauriRuntime() ? invoke('list_installed_versions') : Promise.resolve([]),
@@ -57,7 +59,7 @@ export const api = {
   unpinSpaceShortcut: (spaceId) => invoke('unpin_space_shortcut', { spaceId }),
 
   // categories (shared settings + server list groups)
-  // Members share ONE servers.dat (gzipped NBT) + ONE options.txt via
+  // Members share ONE servers.dat + ONE options.txt via
   // OS symlinks to storage/categories/<id>/shared/ (copy fallback).
   listCategories: () => isTauriRuntime() ? invoke('list_categories') : Promise.resolve([]),
   createCategory: (name) => invoke('create_category', { name }),
@@ -76,6 +78,8 @@ export const api = {
   installContent: (spaceId, { source, kind, projectId }) =>
     invoke('install_content', { spaceId, source, kind, projectId }),
   removeContent: (spaceId, projectId) => invoke('remove_content', { spaceId, projectId }),
+  // Swap wrong builds, add what's missing; `update` also moves mods to the newest build.
+  checkMods: (spaceId, update = false) => invoke('check_mods', { spaceId, update }),
   reconcileContent: (spaceId) => invoke('reconcile_content', { spaceId }),
 
   // modpacks + local files
@@ -106,7 +110,7 @@ export const api = {
   // soul client (official tuned FPS client)
   listSoulClients: () => isTauriRuntime()
     ? invoke('list_soul_clients')
-    : Promise.resolve([{ id: '1.21.11', name: 'Soul Client 1.21.11', mcVersion: '1.21.11', zip: 'client/version-1.21.11/soul-client-1-21-11.mrpack', modCount: 27, released: '', notes: 'Preview build' }]),
+    : Promise.resolve([{ id: '1.8.9', name: 'Soul Client 1.8.9', mcVersion: '1.8.9', loader: 'ornithe', featured: true, zip: '', modCount: 8, released: '', notes: 'PvP client with an FPS engine, clean HUD and Hypixel tools.' }, { id: '1.21.11', name: 'Soul Client 1.21.11', mcVersion: '1.21.11', zip: 'client/version-1.21.11/soul-client-1-21-11.mrpack', modCount: 27, released: '', notes: 'Preview build' }]),
   installSoulClient: (version) =>
     invoke('install_soul_client', { version }),
 
@@ -135,6 +139,7 @@ export const api = {
 
   // optimize / storage
   hardwareScan: () => isTauriRuntime() ? invoke('hardware_scan') : Promise.resolve(null),
+  hasVulkan: () => isTauriRuntime() ? invoke('has_vulkan') : Promise.resolve(false),
   recommendedRam: (totalGb) => isTauriRuntime() ? invoke('recommended_ram', { totalGb }) : Promise.resolve(4),
   storageBreakdown: () => isTauriRuntime() ? invoke('storage_breakdown') : Promise.resolve([]),
   cleanStorageJunk: () => isTauriRuntime() ? invoke('clean_storage_junk') : Promise.resolve(0),

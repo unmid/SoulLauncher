@@ -6,6 +6,10 @@ import { useExit } from './useExit.js'
 import { LOADER_META, LOADER_COLORS, LoaderMark, SPACE_ICONS, SpaceIcon, SPACE_COLORS, IconCheck, IconSearch, IconX, IconPlus, IconLayers } from './icons.jsx'
 
 const STEPS = ['Game', 'Software', 'Content', 'Create']
+const AUTO = 'auto'
+// Fabric starts at 1.14; Legacy Fabric and Ornithe cover what came before.
+const isOld = (mc) => /^1\.(\d+)/.test(mc) && Number(mc.split('.')[1]) < 14
+const loaderFits = (key, mc) => !mc || !(key === 'fabric' || key === 'quilt' ? isOld(mc) : key === 'legacyfabric' || key === 'ornithe' ? !isOld(mc) : false)
 const VERSION_CACHE_KEY = 'soul.versions.v1'
 
 function readVersionCache() {
@@ -39,6 +43,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
   const [loaderVersions, setLoaderVersions] = useState([])
   const [loaderBusy, setLoaderBusy] = useState(false)
   const [loaderFailed, setLoaderFailed] = useState(false)
+  const [loaderNone, setLoaderNone] = useState(false)
   const [manualLoader, setManualLoader] = useState('')
   // OneClient (Modrinth client pack): resolves its own Minecraft version.
   const [oneVersions, setOneVersions] = useState([])
@@ -51,7 +56,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
   const [picked, setPicked] = useState([])
   const [name, setName] = useState(existing?.name || '')
   const [icon, setIcon] = useState(existing?.icon || 'crafting-table')
-  const [color, setColor] = useState(existing?.color || '#5eead4')
+  const [color, setColor] = useState(existing?.color || SPACE_COLORS[0])
   const [categories, setCategories] = useState([])
   const [categoryId, setCategoryId] = useState(existing?.categoryId || initialCategoryId || null)
   const [newCatName, setNewCatName] = useState('')
@@ -71,14 +76,14 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
         const cached = readVersionCache()
         setVersions(cached)
         setVersionsStale(true)
-        if (!cached.length) notify('No internet — type any Minecraft version below', 'error')
+        if (!cached.length) notify('No internet. Type any Minecraft version below', 'error')
       })
     api.listInstalledVersions().then((v) => setInstalled(new Set(v))).catch(() => {})
     api.listCategories().then(setCategories).catch(() => {})
     if (existing) return
     api.listSoulClients()
       .then((list) => {
-        const sorted = [...(list || [])].sort((a, b) => compareVersions(b.mcVersion, a.mcVersion))
+        const sorted = [...(list || [])].sort((a, b) => Number(!!b.featured) - Number(!!a.featured) || compareVersions(b.mcVersion, a.mcVersion))
         setSoulVersions(sorted)
         if (sorted.length) setSoulVersion((cur) => cur || sorted[0].id)
       })
@@ -99,6 +104,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
     let cancelled = false
     setLoaderBusy(true)
     setLoaderFailed(false)
+    setLoaderNone(false)
     api.listLoaderVersions(loader, mcVersion)
       .then((list) => {
         if (cancelled) return
@@ -108,8 +114,8 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
         const keepExisting = (cur) => isEdit && cur && cur === existing.loaderVersion
           && loader === existing.loader && mcVersion === existing.mcVersion
         setLoaderVersions(keepExisting(loaderVersion) && !list.includes(loaderVersion) ? [loaderVersion, ...list] : list)
-        setLoaderVersion((cur) => (list.includes(cur) || keepExisting(cur) ? cur : list[0] || null))
-        setLoaderFailed(list.length === 0)
+        setLoaderVersion((cur) => (list.includes(cur) || keepExisting(cur) ? cur : null))
+        setLoaderNone(list.length === 0)
         setLoaderBusy(false)
       })
       .catch(() => { if (!cancelled) { setLoaderVersions([]); setLoaderVersion(null); setLoaderFailed(true); setLoaderBusy(false) } })
@@ -136,25 +142,33 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
     return list.slice().sort((a, b) => Number(installed.has(b.id)) - Number(installed.has(a.id)))
   }, [versions, versionFilter, versionKind, installed])
 
+  const [vulkan, setVulkan] = useState(true)
+  useEffect(() => { api.hasVulkan().then(setVulkan).catch(() => {}) }, [])
+  const tooNew = !vulkan && Number(mcVersion.split('.')[0]) >= 26
+
+  // A version change can rule the chosen loader out.
+  useEffect(() => {
+    if (!loaderFits(loader, mcVersion)) chooseLoader(isOld(mcVersion) ? 'ornithe' : 'fabric')
+  }, [mcVersion]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const needLoaderVer = loader !== 'vanilla' && loader !== 'oneclient' && loader !== 'soul'
   const effLoaderVersion = loaderVersion || manualLoader.trim() || null
   // "+ New category…" picked but not named yet — Create must not silently drop it.
   const newCatPending = categoryId === '__new__' && !newCatName.trim()
 
-  // Forge / NeoForge can't fall back to "latest" at launch time — they need
-  // an exact build, so don't let the wizard finish without one.
-  const needsExactLoader = (loader === 'forge' || loader === 'neoforge') && !effLoaderVersion && !loaderBusy
+  // An empty answer (not a failed request) means the loader doesn't exist for this version.
+  const noBuild = needLoaderVer && !loaderBusy && loaderNone && !effLoaderVersion
   const stepHint = [
     !mcVersion ? 'Pick a Minecraft version to continue' : '',
     loader === 'oneclient' && !oneVersion ? 'Checking OneClient builds…'
       : loader === 'soul' && !soulVersion ? 'Checking Soul Client builds…'
-      : needsExactLoader ? `Pick or type a ${loader === 'forge' ? 'Forge' : 'NeoForge'} version to continue` : '',
+      : noBuild ? `There is no ${LOADER_META[loader]?.label} for Minecraft ${mcVersion}` : '',
     '',
     !name.trim() ? 'Give your Space a name to finish' : newCatPending ? 'Name the new category, or pick “No category”' : '',
   ]
   const canNext =
     step === 0 ? !!mcVersion :
-    step === 1 ? !(loader === 'oneclient' && !oneVersion) && !(loader === 'soul' && !soulVersion) && !needsExactLoader && !loaderBusy :
+    step === 1 ? !(loader === 'oneclient' && !oneVersion) && !(loader === 'soul' && !soulVersion) && !noBuild && !loaderBusy :
     step === 2 ? true :
     name.trim().length > 0 && !newCatPending
 
@@ -220,7 +234,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
           notify(`Space created, but its look couldn't be applied: ${String(e).slice(0, 80)}`, 'error')
         }
         onSpaceCreated?.(built.id)
-        notify(`"${name.trim() || built.name}" is being set up — watch its card fill up`)
+        notify(`"${name.trim() || built.name}" is being set up`)
         close()
         return
       }
@@ -238,7 +252,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
           notify(`Space created, but its look couldn't be applied: ${String(e).slice(0, 80)}`, 'error')
         }
         onSpaceCreated?.(built.id)
-        notify(`"${name.trim() || built.name}" is being set up — watch its card fill up`)
+        notify(`"${name.trim() || built.name}" is being set up`)
         close()
         return
       }
@@ -252,6 +266,12 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
         onSaved()
         notify('Space updated')
         close()
+        // Another version or loader needs other builds of the mods: fetch them now, not at launch.
+        if ((existing.mods || []).length && (existing.mcVersion !== mcVersion || existing.loader !== loader)) {
+          api.checkMods(existing.id, true)
+            .then(({ summary }) => { onSaved(); if (summary) notify(summary) })
+            .catch((e) => notify(String(e), 'error'))
+        }
         return
       }
       setSaveMsg('Creating your Space…')
@@ -269,11 +289,11 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
         try {
           await api.installContent(created.id, { source: p.source, kind: p.kind, projectId: p.projectId })
         } catch (e) {
-          notify(`Couldn't add ${p.title}: ${String(e).slice(0, 80)}`, 'error')
+          notify(String(e), 'error')
         }
       }
       if (picked.length > 0) notify(`Space created with ${picked.length} item${picked.length > 1 ? 's' : ''}`)
-      else notify('Space created — press Play')
+      else notify('Space created')
       onSaved()
       close()
     } catch (e) {
@@ -289,7 +309,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
         <div className="wizard-head">
           <div className="wizard-head-text">
             <div className="wizard-title">{isEdit ? 'Edit Space' : 'New Space'}</div>
-            <div className="wizard-sub">Step {step + 1} of {STEPS.length} — {STEPS[step]}</div>
+            <div className="wizard-sub">Step {step + 1} of {STEPS.length}</div>
           </div>
           <button className="icon-btn" onClick={saving ? undefined : close} disabled={saving} title={saving ? 'Working…' : 'Close (Esc)'}><IconX size={18} /></button>
         </div>
@@ -305,7 +325,13 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
 
         {(offline || versionsStale) && (
           <div className="offline-note" style={{ margin: '14px 24px 0' }}>
-            You're offline — cached versions shown. Type any version manually; downloads wait for internet.
+            You're offline, so these are the versions from last time.
+          </div>
+        )}
+
+        {step === 0 && tooNew && (
+          <div className="offline-note" style={{ margin: '14px 24px 0' }}>
+            This graphics card has no Vulkan, which Minecraft is switching to from 26.2 on. Versions up to 1.21.11 are a safer pick here.
           </div>
         )}
 
@@ -344,7 +370,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
                   ))}
                 </div>
               ) : (
-                <div className="wizard-none">No matches — type the version below instead.</div>
+                <div className="wizard-none">No matches. You can type the version below.</div>
               )}
               <div className="field" style={{ marginTop: 4, marginBottom: 0 }}>
                 <label className="field-label">Or type any version</label>
@@ -356,7 +382,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
           {step === 1 && (
             <div className="wizard-page">
               <div className="loader-grid">
-                {Object.entries(LOADER_META).filter(([key]) => !(isEdit && (key === 'oneclient' || key === 'soul'))).map(([key, meta]) => {
+                {Object.entries(LOADER_META).filter(([key]) => !(isEdit && (key === 'oneclient' || key === 'soul')) && loaderFits(key, mcVersion)).map(([key, meta]) => {
                   const Mark = LoaderMark[key] || LoaderMark.vanilla
                   return (
                     <button key={key} className={`loader-card ${loader === key ? 'selected' : ''}`} onClick={() => chooseLoader(key)} style={{ '--loader-color': LOADER_COLORS[key] || 'var(--accent)' }}>
@@ -380,12 +406,12 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
                         const entry = soulVersions.find((v) => v.id === id)
                         if (entry) setMcVersion(entry.mcVersion)
                       }}
-                      options={soulVersions.map((v, i) => ({ value: v.id, label: `Minecraft ${v.mcVersion}`, hint: i === 0 ? 'newest' : undefined }))}
+                      options={soulVersions.map((v, i) => ({ value: v.id, label: `Minecraft ${v.mcVersion}`, hint: v.featured ? 'PvP client' : undefined }))}
                     />
                   ) : (
                     <div className="loading-line"><span className="mini-spinner" /> Checking builds…</div>
                   )}
-                  <div className="field-hint">Fabric, Sodium, Iris and 20+ performance mods, plus the Soul menu (Right Shift) and HUD (F6). Installs automatically.</div>
+                  <div className="field-hint">{soulVersions.find((v) => v.id === soulVersion)?.notes}</div>
                 </div>
               )}
               {loader === 'oneclient' && !isEdit && (
@@ -405,22 +431,21 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
               )}
               {needLoaderVer && (
                 <div className="field" style={{ marginBottom: 0 }}>
-                  <label className="field-label">{LOADER_META[loader]?.label} version <span className="field-optional">— empty = latest</span></label>
+                  <label className="field-label">{LOADER_META[loader]?.label} version</label>
                   {loaderBusy ? (
                     <div className="loading-line"><span className="mini-spinner" /> Checking versions…</div>
                   ) : loaderVersions.length > 0 ? (
                     <Dropdown
-                      value={loaderVersion}
-                      onChange={setLoaderVersion}
-                      options={loaderVersions.map((v, i) => ({ value: v, label: v, hint: i === 0 ? 'recommended' : undefined }))}
+                      value={loaderVersion || AUTO}
+                      onChange={(v) => setLoaderVersion(v === AUTO ? null : v)}
+                      options={[{ value: AUTO, label: 'Always the newest', hint: 'recommended' }, ...loaderVersions.map((v) => ({ value: v, label: v }))]}
                       filter={loaderVersions.length > 10}
                       renderOption={() => { const M = LoaderMark[loader] || LoaderMark.vanilla; return <M size={20} /> }}
                       renderValue={(o) => { const M = LoaderMark[loader] || LoaderMark.vanilla; return <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><M size={20} />{o.label}</span> }}
                     />
                   ) : (
                     <>
-                      <input className="input" value={manualLoader} onChange={(e) => setManualLoader(e.target.value.trim())} placeholder={loaderFailed ? 'Offline — leave empty for latest, or type one' : `No ${LOADER_META[loader]?.label} build for ${mcVersion} yet — type one or go Back`} maxLength={40} />
-                      <div className="field-hint">Leave empty and the launcher uses the newest available at install time.</div>
+                      <input className="input" value={manualLoader} onChange={(e) => setManualLoader(e.target.value.trim())} placeholder={loaderFailed ? 'No connection. Leave empty for the newest' : `No ${LOADER_META[loader]?.label} for ${mcVersion}`} maxLength={40} />
                     </>
                   )}
                 </div>
@@ -430,7 +455,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
 
           {step === 2 && (
             <div className="wizard-page">
-              <div className="wizard-hint">Optional — grab content now, or add more later from the Space menu.</div>
+              <div className="wizard-hint">Optional. You can add more any time by editing the Space.</div>
               {!isEdit && picked.length > 0 && (
                 <div className="picked-mods">
                   {picked.map((m) => (
@@ -466,7 +491,7 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
                 />
               </div>
               <div className="field">
-                <label className="field-label">Category <span className="field-optional">— optional group</span></label>
+                <label className="field-label">Category <span className="field-optional">(optional)</span></label>
                 <Dropdown
                   value={categoryId || 'none'}
                   onChange={(v) => { setCategoryId(v === 'none' ? null : v); if (v !== '__new__') setNewCatName('') }}
@@ -494,14 +519,13 @@ export default function SpaceWizard({ existing = null, initialLoader = null, ini
                 </div>
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
-                <label className="field-label">Accent color <span className="field-optional">— this Space's identity</span></label>
+                <label className="field-label">Color</label>
                 <div className="color-row">
                   {SPACE_COLORS.map((c) => (
                     <button key={c} className={`color-dot ${color === c ? 'selected' : ''}`} style={{ background: c }} onClick={() => setColor(c)} aria-label={`Accent color ${c}`} />
                   ))}
                 </div>
-                <div className="field-hint">Tints this Space's card, its dot and the Play button so you can spot it at a glance.</div>
-              </div>
+                              </div>
               <div className="wizard-preview" style={{ '--space-color': color }}>
                 <div className="space-icon"><SpaceIcon name={icon} size={30} /></div>
                 <div className="wizard-preview-text">

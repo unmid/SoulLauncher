@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { LOADER_META, LOADER_COLORS, LoaderMark, SpaceIcon, IconPlay, IconEdit, IconCopy, IconFolder, IconClock, IconShare, IconMore, IconWarn, IconExternal, IconTrash } from './icons.jsx'
+import { LOADER_META, LOADER_COLORS, LoaderMark, SpaceIcon, IconPlay, IconEdit, IconCopy, IconFolder, IconClock, IconShare, IconMore, IconWarn, IconExternal, IconTrash, IconRefresh } from './icons.jsx'
 import { api, saveFileDialog } from './api.js'
 import { progressDetail } from './App.jsx'
 import { useExit } from './useExit.js'
@@ -10,7 +10,7 @@ export function progressPercent(p) {
   return Math.min(100, Math.round((p.done / p.total) * 100))
 }
 
-const BUSY_STAGES = ['loader', 'version', 'files', 'java', 'launching']
+const BUSY_STAGES = ['mods', 'loader', 'version', 'files', 'java', 'launching']
 
 export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, onDeleted, notify, draggable = false }) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -35,7 +35,7 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
       if (!rect) return
       const width = 198
       const gutter = 10
-      const heightEstimate = 250
+      const heightEstimate = 285
       const roomBelow = window.innerHeight - rect.bottom
       const left = Math.max(gutter, Math.min(rect.right - width, window.innerWidth - width - gutter))
       const top = roomBelow < heightEstimate && rect.top > roomBelow
@@ -74,6 +74,7 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
 
   const counts = { mod: 0, resourcepack: 0, shader: 0 }
   for (const m of space.mods || []) counts[m.kind] = (counts[m.kind] || 0) + 1
+  const off = (space.mods || []).filter((m) => m.disabled).length
 
   const duplicate = async () => {
     setMenuOpen(false)
@@ -97,7 +98,19 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
       })
       if (!path) return
       await api.exportSpace(space.id, path)
-      notify('Space exported — share the file with a friend')
+      notify('Space exported')
+    } catch (e) {
+      notify(String(e), 'error')
+    }
+  }
+
+  const updateMods = async () => {
+    setMenuOpen(false)
+    try {
+      const { report, summary } = await api.checkMods(space.id, true)
+      onChanged()
+      const changed = report.updated.length + report.added.length + report.disabled.length || report.loaderVersion
+      notify(changed ? summary : 'All mods are up to date')
     } catch (e) {
       notify(String(e), 'error')
     }
@@ -112,7 +125,7 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
     setMenuOpen(false)
     try {
       await api.pinSpaceShortcut(space.id)
-      notify(`Pinned to Desktop — double-click “Soul - ${space.name}” to launch straight into the game`)
+      notify(`Pinned to Desktop. Double-click “Soul - ${space.name}” to launch straight into the game`)
     } catch (e) {
       notify(String(e), 'error')
     }
@@ -140,7 +153,6 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
         e.dataTransfer.effectAllowed = 'move'
       }}
     >
-      <div className="space-card-glow" />
       <div className="space-card-top">
         <div className="space-icon" aria-hidden="true">
           <SpaceIcon name={space.icon} size={34} />
@@ -159,6 +171,7 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
           <div className="menu-layer" onPointerDown={(e) => { if (e.target === e.currentTarget) setMenuOpen(false) }}>
             <div className="space-menu space-menu-pop" role="menu" style={{ top: menuAnchor.top, left: menuAnchor.left, width: menuAnchor.width }} onMouseDown={(e) => e.preventDefault()}>
               <button onClick={() => { setMenuOpen(false); onEdit(space) }}><IconEdit size={16} /> Edit</button>
+              {(counts.mod > 0) && <button onClick={updateMods} disabled={busy || running}><IconRefresh size={16} /> Update mods</button>}
               <button onClick={pinToDesktop}><IconExternal size={16} /> Pin to Desktop</button>
               <button onClick={duplicate}><IconCopy size={16} /> Duplicate</button>
               <button onClick={exportSpace}><IconShare size={16} /> Export</button>
@@ -180,6 +193,7 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
         </span>
         <span className="tag">{space.mcVersion}</span>
         {counts.mod > 0 && <span className="tag">{counts.mod} mod{counts.mod > 1 ? 's' : ''}</span>}
+        {off > 0 && <span className="tag tag-off" title="Edit the Space to see why">{off} turned off</span>}
         {counts.resourcepack > 0 && <span className="tag">{counts.resourcepack} pack{counts.resourcepack > 1 ? 's' : ''}</span>}
         {counts.shader > 0 && <span className="tag">{counts.shader} shader{counts.shader > 1 ? 's' : ''}</span>}
         {space.lastPlayed > 0 && <span className="tag tag-muted"><IconClock size={11} /> {timeAgo(space.lastPlayed)}</span>}
@@ -236,6 +250,7 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
 function friendlyStage(p) {
   if (p.stage === 'files' && p.total > 0) return progressDetail(p)
   switch (p.stage) {
+    case 'mods': return (p.message || 'Checking mods…').slice(0, 60)
     case 'loader': return p.message?.startsWith('Installing') ? p.message.slice(0, 60) : 'Setting up the game…'
     case 'java': return 'Getting Java ready…'
     case 'launching': return 'Launching Minecraft…'

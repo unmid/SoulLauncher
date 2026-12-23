@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, openFileDialog } from './api.js'
 import SpaceCard from './SpaceCard.jsx'
 import { useExit } from './useExit.js'
-import { IconPlus, IconGamepad, IconWarn, IconRocket, IconImport, IconLayers, IconCheck, IconX, IconEdit, IconTrash, IconCape, IconFolder, IconCube } from './icons.jsx'
+import { IconPlus, IconGamepad, IconWarn, IconRocket, IconImport, IconLayers, IconCheck, IconX, IconEdit, IconTrash, IconFolder, IconCube } from './icons.jsx'
 
 /* One category band: header + its Spaces as cards. Spaces can be dragged
    onto the band to join it; the header keeps rename/delete controls. */
@@ -40,7 +40,7 @@ function CategoryBand({ cat, spaces, progress, play, openWizard, refresh, notify
     closeConfirm()
     try {
       await api.deleteCategory(cat.id)
-      notify(`Category "${cat.name}" removed — its Spaces keep their files`)
+      notify(`Category "${cat.name}" removed. Its Spaces keep their files`)
       refresh()
     } catch (e) {
       notify(String(e), 'error')
@@ -108,7 +108,7 @@ function CategoryBand({ cat, spaces, progress, play, openWizard, refresh, notify
           />
         ))}
         {spaces.length === 0 && (
-          <div className="cat-empty">Drag Spaces here to group them — servers and settings stay in sync automatically.</div>
+          <div className="cat-empty">Drag Spaces here. They will share servers and settings.</div>
         )}
       </div>
       {confirmDelete && (
@@ -201,7 +201,7 @@ export default function LibraryPage({ spaces, progress, play, openWizard, refres
       if (!path) return
       setPackBusy(true)
       const space = await api.importModpackFile(path)
-      notify(`"${space.name}" (Minecraft ${space.mcVersion}) is being set up — watch its card fill up`)
+      notify(`"${space.name}" (Minecraft ${space.mcVersion}) is being set up`)
       refreshSpaces()
     } catch (e) {
       notify(String(e), 'error')
@@ -217,7 +217,7 @@ export default function LibraryPage({ spaces, progress, play, openWizard, refres
       await api.createCategory(name)
       closeNewCat()
       setNewCatName('')
-      notify(`Category "${name}" created — drop Spaces into it`)
+      notify(`Category "${name}" created. Drag Spaces into it`)
       refresh()
     } catch (e) {
       notify(String(e), 'error')
@@ -239,7 +239,7 @@ export default function LibraryPage({ spaces, progress, play, openWizard, refres
     try {
       await api.setSpaceCategory(spaceId, categoryId)
       const cat = categories.find((c) => c.id === categoryId)
-      notify(`"${space.name}" joined ${cat ? `"${cat.name}"` : 'the category'} — it now shares that group's settings & server list`)
+      notify(`"${space.name}" joined ${cat ? `"${cat.name}"` : 'the category'} and now shares its servers and settings`)
       refresh()
     } catch (e) {
       notify(String(e), 'error')
@@ -265,7 +265,7 @@ export default function LibraryPage({ spaces, progress, play, openWizard, refres
       <div className="content-head">
         <div>
           <h1 className="page-title">Library</h1>
-          <p className="page-sub">Every Space is an isolated Minecraft. Categories group Spaces and keep them in sync automatically.</p>
+          <p className="page-sub">Each Space is its own Minecraft, with its own version, mods and worlds.</p>
         </div>
         <div className="head-actions">
           <button className="btn btn-secondary" onClick={() => setNewCatOpen(true)} title="A category shares options.txt and servers.dat across its Spaces">
@@ -294,19 +294,6 @@ export default function LibraryPage({ spaces, progress, play, openWizard, refres
           dragging={dragging}
         />
       ))}
-
-      {categories.length === 0 && (
-        <section className="cat-banner">
-          <IconCape size={22} />
-          <div>
-            <strong>Categories</strong> group Spaces together — in-game servers and settings then stay in sync across the group by themselves.
-            Create one and drag Spaces in. No manual setup.
-          </div>
-          <button className="btn btn-primary btn-small" onClick={() => setNewCatOpen(true)}>
-            <IconPlus size={14} /> Create a category
-          </button>
-        </section>
-      )}
 
       {grouped.uncat.length > 0 && (
         <section
@@ -415,7 +402,7 @@ export default function LibraryPage({ spaces, progress, play, openWizard, refres
             <div className="confirm-icon warn"><IconWarn size={28} /></div>
             <div className="confirm-title">Import this Space?</div>
             <div className="confirm-text">
-              Only import Space files from people you trust. The file describes a version and a list of content to download —
+              Only import Space files from people you trust. The file describes a version and a list of content to download;
               everything else is blocked by the importer.
             </div>
             <div className="confirm-actions">
