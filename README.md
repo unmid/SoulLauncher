@@ -32,7 +32,7 @@ Exported Spaces use `.soulspace.json`. Log file: `%APPDATA%\SoulLauncher\logs\so
 
 ## Fork of OpenLauncher
 
-Soul Launcher is a fork of [OpenLauncher](https://github.com/openlauncherteam/openlauncher). The fork keeps OpenLauncher's official Microsoft sign-in service — which is why the login window says "OpenLauncher", and why your credentials only ever go to Microsoft — and rebuilds nearly everything else: isolated Spaces, automatic category sync, the Soul Client build system, content browsing with version honesty, and a new interface. If you used Orbit Launcher, your data folder migrates on first start instead of forcing a redownload.
+Soul Launcher is a fork of [OpenLauncher](https://github.com/openlauncherteam/openlauncher). The fork keeps OpenLauncher's official Microsoft sign-in service — which is why the login window says "OpenLauncher"; sign-in tokens pass through that service (see the [privacy policy](PRIVACY.md)) — and rebuilds nearly everything else: isolated Spaces, automatic category sync, the Soul Client build system, content browsing with version honesty, and a new interface. If you used Orbit Launcher, your data folder migrates on first start instead of forcing a redownload.
 
 ## Soul Client
 
@@ -93,6 +93,16 @@ Beta bug reports belong at [github.com/unmid/SoulLauncher/issues](https://github
 2. What you clicked and what you expected.
 3. The exact error text, if any.
 4. The tail of the log from Settings → Logs.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Authors: [@unmid](https://github.com/unmid)
+- Reviewers: [@unmid](https://github.com/unmid)
+- Approvers: [@unmid](https://github.com/unmid)
+
+[Privacy policy](PRIVACY.md)
 
 ## License
 

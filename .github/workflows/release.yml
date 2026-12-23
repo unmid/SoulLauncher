@@ -41,6 +41,6 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'Soul Launcher v__VERSION__'
-          releaseBody: 'Windows installer. Assets are signed for the in-app updater — existing installs update automatically.'
+          releaseBody: 'Windows installer. Assets are signed for the in-app updater — existing installs update automatically. Code signing policy: https://github.com/unmid/SoulLauncher#code-signing-policy'
           releaseDraft: false
           prerelease: false
