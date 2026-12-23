@@ -36,11 +36,18 @@ Soul Launcher is a fork of [OpenLauncher](https://github.com/openlauncherteam/op
 
 ## Soul Client
 
-**Soul Client** is this project's own tuned Fabric FPS build, installed from inside the launcher in one click — no separate website, no mystery binary. Every mod in it is a public Modrinth project the launcher resolves, downloads, and records.
+**Soul Client 1.8.9** is this project's own PvP client, downloaded from the Home page with one click. It is made of:
 
-Current build (**26.2**): Minecraft 26.2, Fabric Loader 0.19.5, 24 public performance and stability mods (Sodium, Lithium, FerriteCore, Entity Culling, ImmediatelyFast, Iris, spark, and more), 4 GB recommended RAM. A mod that fails to download is reported, not skipped in silence.
+- `client/soul-mods/soul-client-189`, our own mod: title screen, HUD with an editor, zoom, 1.7 animations, Hypixel quick play and the FPS presets. Right Shift opens its menu in game.
+- Public Modrinth mods pinned to exact files: Argentum (the FPS engine, OpenGL only), Argentum Extras, Sarcio, Lomka, Ksyxis, Pylon and the Ornithe libraries.
 
-Builds are defined in [`client/`](client/): `versions.json` is the menu the launcher reads, and each `version-<id>/` folder holds a small zip whose `soul-client.json` manifest lists the mods by Modrinth project ID. Full format rules are documented in the manifest files themselves — the launcher validates them (Fabric only, Modrinth only, max 80 mods, safe zip paths).
+It runs on [Ornithe](https://ornithemc.net), a Fabric toolchain for old versions. The earlier Fabric packs for 1.20.1 and 1.21.x are still in the version menu.
+
+[`client/versions.json`](client/versions.json) is the list the launcher reads; each entry points at an `.mrpack` in `client/version-<id>/`. Rebuild them with `client/soul-client/build-soul-189.py` (1.8.9) and `build-soul-client.ps1` (the others).
+
+## Mod checks
+
+Before a modded Space starts, `src-tauri/src/modfix.rs` reads the metadata inside every jar and repairs what would crash the game: builds for another Minecraft version or loader are swapped, missing libraries are added, the mod loader and Java are raised when a mod needs it. A mod with no matching build is turned off (its file gets `.disabled`) and the reason is shown under Edit > Content > Installed. Twice a day mods also move to their newest matching version; Settings > Performance turns that off.
 
 ## Building from source
 
