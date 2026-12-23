@@ -51,6 +51,9 @@ pub struct Settings {
     /// Apply optimize presets automatically on every launch.
     #[serde(default)]
     pub optimize_auto: bool,
+    /// Move mods to their newest compatible version twice a day.
+    #[serde(default = "default_true")]
+    pub auto_update_mods: bool,
     /// Render distance used by the optimize presets.
     #[serde(default = "default_rd")]
     pub optimize_render_distance: u32,
@@ -64,7 +67,7 @@ pub struct Settings {
 }
 
 fn default_accent() -> String {
-    "#5eead4".into()
+    "#e6e6e6".into()
 }
 fn default_music_volume() -> f32 {
     0.35
@@ -95,6 +98,7 @@ impl Default for Settings {
             wallpapers: true,
             optimize_mode: "off".into(),
             optimize_auto: false,
+            auto_update_mods: true,
             optimize_render_distance: default_rd(),
             remote_base: default_remote_base(),
             selected_space_id: None,
@@ -106,6 +110,10 @@ impl Default for Settings {
 /// Upgrades from Orbit Launcher builds carry their data over automatically:
 /// the first Soul start renames the old folder in place — no re-downloads.
 pub fn data_root() -> PathBuf {
+    // For tests: keeps them away from the real Spaces and accounts.
+    if let Some(dir) = std::env::var_os("SOUL_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
     let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     let soul = base.join("SoulLauncher");
     if !soul.exists() {

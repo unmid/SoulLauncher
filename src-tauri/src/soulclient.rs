@@ -39,6 +39,12 @@ pub struct SoulClientVersion {
     pub mc_version: String,
     #[serde(default)]
     pub loader_version: String,
+    /// fabric (default) or ornithe
+    #[serde(default = "default_loader")]
+    pub loader: String,
+    /// The one to offer first.
+    #[serde(default)]
+    pub featured: bool,
     #[serde(default)]
     pub zip: String,
     #[serde(default)]
@@ -62,6 +68,7 @@ fn parse_versions(raw: &str) -> Vec<SoulClientVersion> {
         if let Ok(entry) = serde_json::from_value::<SoulClientVersion>(item.clone()) {
             if valid_id(&entry.id)
                 && valid_id(&entry.mc_version)
+                && crate::loaders::LOADER_KINDS.contains(&entry.loader.as_str())
                 && entry.zip.starts_with("client/version-")
                 && !entry.zip.contains("..")
             {
@@ -159,7 +166,7 @@ impl SoulManifest {
         if !valid_id(&self.mc_version) {
             return Err("Bad Minecraft version in manifest".into());
         }
-        if self.loader != "fabric" {
+        if self.loader != "fabric" && self.loader != "ornithe" {
             return Err("Soul Client builds on Fabric only".into());
         }
         if self.mods.is_empty() || self.mods.len() > 80 {
@@ -241,6 +248,7 @@ fn parse_and_extract(archive_path: PathBuf, root: PathBuf, space_id: String) -> 
                 file_name,
                 kind: "mod".into(),
                 world: None,
+                disabled: None,
             });
         }
     }
@@ -306,8 +314,8 @@ async fn resolve_loader_version(
     } else {
         manifest.mc_version.as_str()
     };
-    let list = crate::loaders::fabric_loader_versions(http, mc).await?;
-    list.first().cloned().ok_or_else(|| format!("No Fabric loader exists for Minecraft {mc} yet"))
+    let list = crate::loaders::versions(http, &entry.loader, mc).await?;
+    crate::loaders::newest(&list).ok_or_else(|| format!("No Fabric loader exists for Minecraft {mc} yet"))
 }
 
 async fn download_archive(
@@ -391,6 +399,9 @@ fn is_mrpack(path: &PathBuf) -> bool {
 /// launcher's content list, from the curated titles when they match.
 fn pack_title(file_name: &str) -> String {
     const KNOWN: &[(&str, &str)] = &[
+        ("argentum-extras", "Argentum Extras"), ("argentum", "Argentum"), ("sarcio", "Sarcio"), ("lomka", "Lomka"),
+        ("ksyxis", "Ksyxis"), ("pylon", "Pylon"), ("ornithe-standard-libraries", "Ornithe Standard Libraries"),
+        ("soul-client-189", "Soul Client"),
         ("sodium-extra", "Sodium Extra"), ("sodium", "Sodium"), ("lithium", "Lithium"),
         ("ferritecore", "FerriteCore"), ("modernfix", "ModernFix"), ("entityculling", "Entity Culling"),
         ("immediatelyfast", "ImmediatelyFast"), ("badoptimizations", "BadOptimizations"),
@@ -510,7 +521,7 @@ pub async fn install(
         name: entry.name.clone(),
         version: entry.id.clone(),
         mc_version: entry.mc_version.clone(),
-        loader: "fabric".into(),
+        loader: entry.loader.clone(),
         loader_version: entry.loader_version.clone(),
         description: entry.notes.clone(),
         ram_gb: if entry.mod_count > 0 { Some(4) } else { None },
@@ -520,11 +531,11 @@ pub async fn install(
     let loader_version = resolve_loader_version(&http, &manifest_stub, &entry).await?;
     let space = Space {
         id: uuid::Uuid::new_v4().to_string(),
-        name: format!("{} {}", entry.name, entry.id),
+        name: entry.name.clone(),
         icon: "soul".into(),
         color: "#f26a3c".into(),
         mc_version: entry.mc_version.clone(),
-        loader: "fabric".into(),
+        loader: entry.loader.clone(),
         loader_version: Some(loader_version),
         installed_version_id: None,
         mods: vec![],
@@ -533,6 +544,7 @@ pub async fn install(
         ram_gb: Some(4),
         category_id: None,
         shortcut: None,
+        mods_checked_at: 0,
     };
     let _ = std::fs::create_dir_all(spaces::space_dir(&root, &space.id));
     let saved = space.clone();
@@ -758,6 +770,8 @@ mod tests {
             name: "New".into(),
             mc_version: "9.9".into(),
             loader_version: String::new(),
+            loader: "fabric".into(),
+            featured: false,
             zip: "client/version-9.9/soul-client.zip".into(),
             mod_count: 0,
             released: String::new(),

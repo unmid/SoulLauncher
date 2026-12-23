@@ -5,15 +5,39 @@
 use serde_json::Value;
 use std::path::PathBuf;
 
-pub const LOADER_KINDS: [&str; 7] = ["vanilla", "fabric", "legacyfabric", "quilt", "forge", "neoforge", "optifine"];
+pub const LOADER_KINDS: [&str; 8] = ["vanilla", "fabric", "legacyfabric", "ornithe", "quilt", "forge", "neoforge", "optifine"];
+
+/// Every build of a loader for this Minecraft version, newest first.
+pub async fn versions(http: &reqwest::Client, loader: &str, mc: &str) -> Result<Vec<String>, String> {
+    match loader {
+        "fabric" => meta_versions(http, "https://meta.fabricmc.net/v2/versions/loader", mc).await,
+        "legacyfabric" => meta_versions(http, "https://meta.legacyfabric.net/v2/versions/loader", mc).await,
+        "ornithe" => meta_versions(http, "https://meta.ornithemc.net/v3/versions/fabric-loader", mc).await,
+        "quilt" => meta_versions(http, "https://meta.quiltmc.org/v3/versions/loader", mc).await,
+        "forge" => forge_versions(http, mc).await,
+        "neoforge" => neoforge_versions(http, mc).await,
+        "optifine" => optifine_versions(http, mc).await,
+        _ => Ok(vec![]),
+    }
+}
+
+pub fn is_preview(version: &str) -> bool {
+    let v = version.to_lowercase();
+    ["alpha", "beta", "preview", "snapshot", "-rc", "-pre"].iter().any(|p| v.contains(p))
+}
+
+/// The build to use when nobody picked one: the newest stable, or the newest
+/// preview when that's all there is.
+pub fn newest(list: &[String]) -> Option<String> {
+    list.iter().find(|v| !is_preview(v)).or(list.first()).cloned()
+}
 
 // ---------------------------------------------------------------------------
-// Fabric
+// Fabric and its relatives
 
-pub async fn fabric_loader_versions(http: &reqwest::Client, mc: &str) -> Result<Vec<String>, String> {
-    let url = format!("https://meta.fabricmc.net/v2/versions/loader/{mc}");
+async fn meta_versions(http: &reqwest::Client, base: &str, mc: &str) -> Result<Vec<String>, String> {
     let v: Value = http
-        .get(&url)
+        .get(format!("{base}/{mc}"))
         .timeout(std::time::Duration::from_secs(20))
         .send()
         .await
@@ -21,47 +45,81 @@ pub async fn fabric_loader_versions(http: &reqwest::Client, mc: &str) -> Result<
         .json()
         .await
         .map_err(|e| e.to_string())?;
-    Ok(v.as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|e| {
-                    e.get("loader")
-                        .and_then(|l| l.get("version"))
-                        .and_then(|x| x.as_str())
-                        .map(|s| s.to_string())
-                })
-                .collect()
-        })
-        .unwrap_or_default())
+    let mut list: Vec<String> = v
+        .as_array()
+        .map(|a| a.iter().filter_map(|e| e.pointer("/loader/version").and_then(|x| x.as_str()).map(str::to_string)).collect())
+        .unwrap_or_default();
+    list.sort_by(|a, b| crate::modmeta::newer(b, a));
+    Ok(list)
 }
 
-pub async fn install_fabric(
+/// Download a loader profile (a small version JSON on top of vanilla), or use
+/// the one from last time when there's no internet.
+async fn install_profile(
     http: &reqwest::Client,
     root: &PathBuf,
+    name: &str,
+    url: String,
+    id: String,
+    extra_libraries: Option<&str>,
+    mc: &str,
+) -> Result<String, String> {
+    let on_disk = root.join("versions").join(&id).join(format!("{id}.json"));
+    let cached = std::fs::read_to_string(&on_disk).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    // A pinned loader build never changes, so a good copy is as fresh as it gets.
+    if cached.as_ref().is_some_and(valid_loader_profile) {
+        return Ok(id);
+    }
+    let get = |url: String| async move {
+        http.get(url)
+            .timeout(std::time::Duration::from_secs(25))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| format!("Couldn't reach {name}: {e}"))?
+            .json::<Value>()
+            .await
+            .map_err(|e| format!("Couldn't read {name}'s answer: {e}"))
+    };
+    let mut json = get(url).await?;
+    if !valid_loader_profile(&json) {
+        return Err(format!("{name} returned an incomplete launch profile"));
+    }
+    if let Some(url) = extra_libraries {
+        let extra = get(url.to_string()).await?;
+        if let (Some(libs), Some(extra)) = (json["libraries"].as_array_mut(), extra.as_array()) {
+            libs.extend(extra.iter().cloned());
+        }
+    }
+    json["id"] = id.clone().into();
+    json["inheritsFrom"] = mc.into();
+    crate::mojang::save_version_json(root, &id, &json)?;
+    Ok(id)
+}
+
+/// Fabric, Legacy Fabric, Ornithe and Quilt.
+pub async fn install_meta_loader(
+    http: &reqwest::Client,
+    root: &PathBuf,
+    kind: &str,
     mc: &str,
     loader: &str,
 ) -> Result<String, String> {
-    let url = format!("https://meta.fabricmc.net/v2/versions/loader/{mc}/{loader}/profile/json");
-    let cached = || cached_loader_profile(root, "fabric", mc, loader);
-    let fetched: Result<Value, String> = match http.get(&url).timeout(std::time::Duration::from_secs(25)).send().await {
-        Ok(response) => match response.error_for_status() {
-            Ok(response) => response.json().await.map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        },
-        Err(e) => Err(e.to_string()),
+    let (name, base) = match kind {
+        "legacyfabric" => ("Legacy Fabric", "https://meta.legacyfabric.net/v2/versions/loader"),
+        "ornithe" => ("Ornithe", "https://meta.ornithemc.net/v3/versions/fabric-loader"),
+        "quilt" => ("Quilt", "https://meta.quiltmc.org/v3/versions/loader"),
+        _ => ("Fabric", "https://meta.fabricmc.net/v2/versions/loader"),
     };
-    let json = match fetched {
-        Ok(value) if valid_loader_profile(&value) => value,
-        Ok(_) => cached().map(|(_, value)| value).ok_or("Fabric returned an incomplete launch profile".to_string())?,
-        Err(error) => cached().map(|(_, value)| value).ok_or_else(|| format!("Couldn't reach Fabric metadata: {error}"))?,
+    // Fabric's and Legacy Fabric's ids are the ones their own installers use.
+    let id = match kind {
+        "quilt" => format!("quilt-loader-{loader}-{mc}"),
+        "ornithe" => format!("ornithe-loader-{loader}-{mc}"),
+        _ => format!("fabric-loader-{loader}-{mc}"),
     };
-    let id = json
-        .get("id")
-        .and_then(|x| x.as_str())
-        .unwrap_or(&format!("fabric-loader-{loader}-{mc}"))
-        .to_string();
-    crate::mojang::save_version_json(root, &id, &json)?;
-    Ok(id)
+    // Ornithe also swaps some of 1.8.9's libraries for newer ones.
+    let upgrades = (kind == "ornithe").then(|| format!("https://meta.ornithemc.net/v3/versions/gen2/libraries/{mc}"));
+    install_profile(http, root, name, format!("{base}/{mc}/{loader}/profile/json"), id, upgrades.as_deref(), mc).await
 }
 
 fn valid_loader_profile(value: &Value) -> bool {
@@ -70,139 +128,10 @@ fn valid_loader_profile(value: &Value) -> bool {
         && value.get("libraries").and_then(|x| x.as_array()).is_some()
 }
 
-fn cached_loader_profile(root: &PathBuf, kind: &str, mc: &str, loader: &str) -> Option<(String, Value)> {
-    let prefix = format!("{kind}-loader-");
-    let entries = std::fs::read_dir(root.join("versions")).ok()?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.starts_with(&prefix) || !name.contains(mc) || !name.contains(loader) {
-            continue;
-        }
-        let path = entry.path().join(format!("{name}.json"));
-        let Some(value) = std::fs::read_to_string(path).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
-            continue;
-        };
-        if valid_loader_profile(&value) {
-            return Some((name, value));
-        }
-    }
-    None
-}
-
-// ---------------------------------------------------------------------------
-// Legacy Fabric (Minecraft 1.13.2 and older, e.g. 1.8.9). Same loader and the
-// same profile format as Fabric, served by Legacy Fabric's own meta.
-
-pub async fn legacy_fabric_loader_versions(http: &reqwest::Client, mc: &str) -> Result<Vec<String>, String> {
-    let url = format!("https://meta.legacyfabric.net/v2/versions/loader/{mc}");
-    let v: Value = http
-        .get(&url)
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(v.as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|e| e.get("loader").and_then(|l| l.get("version")).and_then(|x| x.as_str()).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default())
-}
-
-pub async fn install_legacy_fabric(
-    http: &reqwest::Client,
-    root: &PathBuf,
-    mc: &str,
-    loader: &str,
-) -> Result<String, String> {
-    let url = format!("https://meta.legacyfabric.net/v2/versions/loader/{mc}/{loader}/profile/json");
-    let cached = || cached_loader_profile(root, "fabric", mc, loader);
-    let fetched: Result<Value, String> = match http.get(&url).timeout(std::time::Duration::from_secs(25)).send().await {
-        Ok(response) => match response.error_for_status() {
-            Ok(response) => response.json().await.map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        },
-        Err(e) => Err(e.to_string()),
-    };
-    let json = match fetched {
-        Ok(value) if valid_loader_profile(&value) => value,
-        Ok(_) => cached().map(|(_, value)| value).ok_or("Legacy Fabric returned an incomplete launch profile".to_string())?,
-        Err(error) => cached().map(|(_, value)| value).ok_or_else(|| format!("Couldn't reach Legacy Fabric metadata: {error}"))?,
-    };
-    let id = json
-        .get("id")
-        .and_then(|x| x.as_str())
-        .unwrap_or(&format!("fabric-loader-{loader}-{mc}"))
-        .to_string();
-    crate::mojang::save_version_json(root, &id, &json)?;
-    Ok(id)
-}
-
 /// Official Fabric supports Minecraft 1.14+; anything older is Legacy Fabric.
 pub fn needs_legacy_fabric(mc: &str) -> bool {
     let mut parts = mc.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
     matches!((parts.next(), parts.next()), (Some(1), Some(minor)) if minor < 14)
-}
-
-// ---------------------------------------------------------------------------
-// Quilt
-
-pub async fn quilt_loader_versions(http: &reqwest::Client, mc: &str) -> Result<Vec<String>, String> {
-    let url = format!("https://meta.quiltmc.org/v3/versions/loader/{mc}");
-    let v: Value = http
-        .get(&url)
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(v.as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|e| {
-                    e.get("loader")
-                        .and_then(|l| l.get("version"))
-                        .and_then(|x| x.as_str())
-                        .map(|s| s.to_string())
-                })
-                .collect()
-        })
-        .unwrap_or_default())
-}
-
-pub async fn install_quilt(
-    http: &reqwest::Client,
-    root: &PathBuf,
-    mc: &str,
-    loader: &str,
-) -> Result<String, String> {
-    let url = format!("https://meta.quiltmc.org/v3/versions/loader/{mc}/{loader}/profile/json");
-    let cached = || cached_loader_profile(root, "quilt", mc, loader);
-    let fetched: Result<Value, String> = match http.get(&url).timeout(std::time::Duration::from_secs(25)).send().await {
-        Ok(response) => match response.error_for_status() {
-            Ok(response) => response.json().await.map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        },
-        Err(e) => Err(e.to_string()),
-    };
-    let json = match fetched {
-        Ok(value) if valid_loader_profile(&value) => value,
-        Ok(_) => cached().map(|(_, value)| value).ok_or("Quilt returned an incomplete launch profile".to_string())?,
-        Err(error) => cached().map(|(_, value)| value).ok_or_else(|| format!("Couldn't reach Quilt metadata: {error}"))?,
-    };
-    let id = json
-        .get("id")
-        .and_then(|x| x.as_str())
-        .unwrap_or(&format!("quilt-loader-{loader}-{mc}"))
-        .to_string();
-    crate::mojang::save_version_json(root, &id, &json)?;
-    Ok(id)
 }
 
 // ---------------------------------------------------------------------------
@@ -232,6 +161,7 @@ pub async fn forge_versions(http: &reqwest::Client, mc: &str) -> Result<Vec<Stri
             }
         }
     }
+    out.sort_by(|a, b| crate::modmeta::newer(b, a));
     Ok(out)
 }
 
@@ -268,6 +198,8 @@ pub async fn neoforge_versions(http: &reqwest::Client, mc: &str) -> Result<Vec<S
     let prefix = match mc.strip_prefix("1.") {
         Some(rest) if !rest.contains('.') => format!("{rest}.0"),
         Some(rest) => rest.to_string(),
+        // Same for the new numbering: "26.1" is "26.1.0.x", not "26.1.2.x".
+        None if mc.matches('.').count() == 1 => format!("{mc}.0"),
         None => mc.to_string(),
     };
     let url = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml";
@@ -710,7 +642,15 @@ fn contains_version(id: &str, ver: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::contains_version;
+    use super::*;
+
+    #[test]
+    fn newest_prefers_stable_builds() {
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(newest(&list(&["21.9.2-beta", "21.8.31"])).unwrap(), "21.8.31");
+        assert_eq!(newest(&list(&["21.9.2-beta"])).unwrap(), "21.9.2-beta");
+        assert!(newest(&[]).is_none());
+    }
 
     #[test]
     fn loader_versions_match_whole() {

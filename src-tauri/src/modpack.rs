@@ -124,8 +124,10 @@ pub fn plan_from_mrpack(bytes: &[u8]) -> Result<PackPlan, String> {
         .to_string();
     let (mut loader, loader_version) = parse_dependency_loaders(&deps);
     // A "fabric-loader" pack for Minecraft older than 1.14 runs on Legacy Fabric.
+    // Ornithe has no dependency key of its own, so its packs say so extra.
     if loader == "fabric" && crate::loaders::needs_legacy_fabric(&mc_version) {
-        loader = "legacyfabric".into();
+        let ornithe = index.get("soulLoader").and_then(|v| v.as_str()) == Some("ornithe");
+        loader = if ornithe { "ornithe" } else { "legacyfabric" }.into();
     }
 
     let name = clean_text(index.get("name"), 32, "Modpack");
@@ -462,6 +464,7 @@ pub fn records_for_plan(plan: &PackPlan) -> Vec<SpaceMod> {
                 file_name,
                 kind: kind.to_string(),
                 world: None,
+                disabled: None,
             }
         })
         .collect()

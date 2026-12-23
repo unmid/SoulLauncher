@@ -12,12 +12,24 @@ pub struct HardwareInfo {
     pub cpu_cores: u32,
     pub ram_total_gb: f64,
     pub gpu_name: String,
+    /// Minecraft 26 and newer are moving to Vulkan; old cards don't have it.
+    #[serde(default)]
+    pub vulkan: bool,
 }
 
 /// Recommended memory (GB) for this PC: a quarter of the system RAM,
 /// clamped to a sane Minecraft range.
 pub fn recommended_ram(ram_total_gb: f64) -> u32 {
     ((ram_total_gb / 4.0).round() as u32).clamp(4, 12)
+}
+
+/// Drivers that support Vulkan install its loader system-wide.
+pub fn has_vulkan() -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| "C:/Windows".into());
+    windows.join("System32").join("vulkan-1.dll").exists()
 }
 
 pub fn scan() -> HardwareInfo {
@@ -28,6 +40,7 @@ pub fn scan() -> HardwareInfo {
             .unwrap_or(4),
         ram_total_gb: 0.0,
         gpu_name: String::new(),
+        vulkan: has_vulkan(),
     };
     #[cfg(windows)]
     {
@@ -74,6 +87,8 @@ $g = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'R
 /// Aikar-style tuned JVM flags for Minecraft. `performance` uses the full set.
 pub fn jvm_flags(mode: &str) -> String {
     let base = [
+        // Java 8 to 25 don't all know the same options.
+        "-XX:+IgnoreUnrecognizedVMOptions",
         "-XX:+UseG1GC",
         "-XX:+ParallelRefProcEnabled",
         "-XX:MaxGCPauseMillis=200",
@@ -102,9 +117,24 @@ pub fn jvm_flags(mode: &str) -> String {
     }
 }
 
+/// Unless it should run on every launch, a preset is applied once per choice:
+/// anything changed in the game afterwards has to stick.
+pub fn apply_preset(space_dir: &PathBuf, mode: &str, render_distance: u32, mc: &str, every_launch: bool) -> Result<(), String> {
+    if !matches!(mode, "balanced" | "performance") {
+        return Ok(());
+    }
+    let marker = space_dir.join(".soul-preset");
+    let now = format!("{mode} {render_distance} {mc}");
+    if !every_launch && std::fs::read_to_string(&marker).is_ok_and(|old| old == now) && space_dir.join("options.txt").exists() {
+        return Ok(());
+    }
+    apply_options_txt(space_dir, mode, render_distance, mc)?;
+    std::fs::write(marker, now).map_err(|e| e.to_string())
+}
+
 /// Write the optimized options.txt into the Space folder.
 /// Keeps already-user-set keys we do not manage.
-pub fn apply_options_txt(space_dir: &PathBuf, mode: &str, render_distance: u32) -> Result<(), String> {
+fn apply_options_txt(space_dir: &PathBuf, mode: &str, render_distance: u32, mc: &str) -> Result<(), String> {
     let path = space_dir.join("options.txt");
     let mut lines: Vec<(String, String)> = Vec::new();
     if let Ok(raw) = std::fs::read_to_string(&path) {
@@ -114,57 +144,40 @@ pub fn apply_options_txt(space_dir: &PathBuf, mode: &str, render_distance: u32) 
             }
         }
     }
-    let managed: Vec<(&str, &str)> = match mode {
-        "performance" => vec![
-            ("graphics", "0"),               // fast
-            ("graphicsMode", "0"),           // modern Minecraft
-            ("renderDistance", "8"),
-            ("simulationDistance", "6"),
-            ("particles", "1"),              // decreased
-            ("renderClouds", "\"fast\""),
-            ("cloudStatus", "\"fast\""),
-            ("maxFps", "260"),
-            ("framerateLimit", "260"),
-            ("enableVsync", "false"),
-            ("entityDistanceScaling", "0.75"),
-            ("ao", "0"),                     // smooth lighting off
-            ("clouds", "false"),
-            ("mipmapLevels", "2"),
-        ],
-        "balanced" => vec![
-            ("graphics", "1"),               // fancy
-            ("graphicsMode", "1"),           // modern Minecraft
-            ("renderDistance", "12"),
-            ("simulationDistance", "8"),
-            ("particles", "0"),              // all
-            ("maxFps", "144"),
-            ("framerateLimit", "144"),
-            ("enableVsync", "false"),
-            ("entityDistanceScaling", "1.0"),
-            ("ao", "1"),
-            ("mipmapLevels", "4"),
-        ],
+    // 1.12.2 and older use other names and values.
+    let old = crate::loaders::needs_legacy_fabric(mc) && !mc.starts_with("1.13");
+    let fast = match mode {
+        "performance" => true,
+        "balanced" => false,
         _ => return Ok(()),
     };
+    let pick = |a: &'static str, b: &'static str| if fast { a } else { b };
     let rd = render_distance.to_string();
-    let managed: Vec<(String, String)> = managed
-        .into_iter()
-        .map(|(k, v)| {
-            // The user's render-distance setting wins for every preset; the
-            // hardcoded values above are only fallbacks.
-            if k == "renderDistance" {
-                (k.to_string(), rd.clone())
-            } else {
-                (k.to_string(), v.to_string())
-            }
-        })
-        .collect();
+    let mut managed: Vec<(&str, &str)> = vec![
+        ("renderDistance", &rd),
+        ("particles", pick("1", "0")),
+        // Every version reads true/false here; newer ones reject numbers.
+        ("ao", pick("false", "true")),
+        ("maxFps", pick("260", "144")),
+        ("enableVsync", "false"),
+        ("mipmapLevels", pick("2", "4")),
+    ];
+    if old {
+        managed.extend([("fancyGraphics", pick("false", "true")), ("renderClouds", pick("false", "fast")), ("useVbo", "true")]);
+    } else {
+        managed.extend([
+            ("graphicsMode", pick("0", "1")),
+            ("renderClouds", pick("\"false\"", "\"fast\"")),
+            ("simulationDistance", pick("5", "8")),
+            ("entityDistanceScaling", pick("0.75", "1.0")),
+        ]);
+    }
 
     for (k, v) in &managed {
         if let Some(slot) = lines.iter_mut().find(|(lk, _)| lk == k) {
-            slot.1 = v.clone();
+            slot.1 = v.to_string();
         } else {
-            lines.push((k.clone(), v.clone()));
+            lines.push((k.to_string(), v.to_string()));
         }
     }
     let out: String = lines
@@ -189,7 +202,7 @@ mod tests {
         for mode in ["balanced", "performance"] {
             let dir = temp_dir(mode);
             std::fs::write(dir.join("options.txt"), "fov:70.0\nrenderDistance:12\n").unwrap();
-            apply_options_txt(&dir, mode, 5).unwrap();
+            apply_options_txt(&dir, mode, 5, "1.21.1").unwrap();
             let raw = std::fs::read_to_string(dir.join("options.txt")).unwrap();
             assert!(raw.contains("renderDistance:5"), "{mode} ignored the setting: {raw}");
             assert!(raw.contains("fov:70.0"), "{mode} must keep unmanaged keys");
@@ -198,10 +211,26 @@ mod tests {
     }
 
     #[test]
+    fn presets_speak_each_versions_language_and_apply_once() {
+        let dir = temp_dir("versions");
+        apply_preset(&dir, "performance", 6, "1.8.9", false).unwrap();
+        let read = || std::fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert!(read().contains("fancyGraphics:false") && !read().contains("graphicsMode") && !read().contains("ao:0"));
+        // A change made in the game survives the next launch...
+        std::fs::write(dir.join("options.txt"), "renderDistance:9\n").unwrap();
+        apply_preset(&dir, "performance", 6, "1.8.9", false).unwrap();
+        assert_eq!(read(), "renderDistance:9\n");
+        // ...until another preset is chosen.
+        apply_preset(&dir, "balanced", 6, "1.8.9", false).unwrap();
+        assert!(read().contains("renderDistance:6"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn unknown_presets_do_nothing() {
         let dir = temp_dir("off");
         std::fs::write(dir.join("options.txt"), "fov:70.0\n").unwrap();
-        apply_options_txt(&dir, "off", 5).unwrap();
+        apply_options_txt(&dir, "off", 5, "1.21.1").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("options.txt")).unwrap(), "fov:70.0\n");
         let _ = std::fs::remove_dir_all(&dir);
     }

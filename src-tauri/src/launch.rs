@@ -53,73 +53,52 @@ pub async fn prepare_and_launch(
     let space_root = space_dir(&root, &space.id);
     let _ = std::fs::create_dir_all(&space_root);
 
-    // optimization presets apply to the Space's own options.txt. They run
-    // BEFORE category sync: preset values land first, then the category's
-    // shared user settings (options.txt as the user last saved them) take
-    // precedence — the shared file IS the user's truth for the group.
-    if settings.optimize_mode == "balanced" || settings.optimize_mode == "performance" {
-        let _ = crate::hardware::apply_options_txt(
-            &space_root,
-            &settings.optimize_mode,
-            settings.optimize_render_distance,
-        );
+    // Presets land BEFORE the category sync: the category's shared
+    // options.txt is what the user last saved, so it wins. Soul Clients bring
+    // their own tuned settings and in-game presets.
+    let is_soul_client = space.mods.iter().any(|m| m.project_id.starts_with("soul:"));
+    if !is_soul_client {
+        let _ = crate::hardware::apply_preset(&space_root, &settings.optimize_mode, settings.optimize_render_distance, &space.mc_version, settings.optimize_auto);
+    }
+
+    // -- 0. mods: right builds, nothing missing ------------------------------
+    sink.emit("mods", "Checking mods...", 0, 0);
+    let report = {
+        let sink2 = sink_clone(&sink);
+        let say = move |line: &str| sink2.emit("mods", line, 0, 0);
+        crate::modfix::check(&http, &root, &space.id, settings.auto_update_mods, false, &say).await.unwrap_or_default()
+    };
+    if report.loader_version.is_some() {
+        space.loader_version = report.loader_version.clone();
+    }
+    if !report.is_quiet() {
+        sink.emit("mods-fixed", &report.summary(), 0, 0);
     }
 
     // -- 1. loader / version profile ----------------------------------------
     sink.emit("loader", "Getting game files ready...", 0, 0);
 
+    // No version picked means "always the newest". Offline, that is whatever
+    // was used last time.
+    let loader_ver = match (&space.loader_version, space.loader.as_str()) {
+        (_, "vanilla") => String::new(),
+        (Some(v), _) => v.clone(),
+        (None, kind) => match crate::loaders::versions(&http, kind, &space.mc_version).await {
+            Ok(list) => crate::loaders::newest(&list).ok_or_else(|| {
+                format!("{} doesn't exist for Minecraft {}. Pick another loader or version.", crate::content::loader_name(kind), space.mc_version)
+            })?,
+            Err(_) if space.installed_version_id.is_some() => String::new(),
+            Err(e) => return Err(format!("Couldn't look up {} versions: {e}", crate::content::loader_name(kind))),
+        },
+    };
+
     let version_id: String = match space.loader.as_str() {
         "vanilla" => space.mc_version.clone(),
-        "fabric" => {
-            let loader_ver = match &space.loader_version {
-                Some(v) => v.clone(),
-                None => {
-                    let list = crate::loaders::fabric_loader_versions(&http, &space.mc_version).await?;
-                    list.first()
-                        .cloned()
-                        .ok_or("Fabric isn't available for this Minecraft version")?
-                }
-            };
-            space.loader_version = Some(loader_ver.clone());
-            crate::loaders::install_fabric(&http, &root, &space.mc_version, &loader_ver).await?
-        }
-        "legacyfabric" => {
-            let loader_ver = match &space.loader_version {
-                Some(v) => v.clone(),
-                None => {
-                    let list = crate::loaders::legacy_fabric_loader_versions(&http, &space.mc_version).await?;
-                    list.first()
-                        .cloned()
-                        .ok_or("Legacy Fabric isn't available for this Minecraft version")?
-                }
-            };
-            space.loader_version = Some(loader_ver.clone());
-            crate::loaders::install_legacy_fabric(&http, &root, &space.mc_version, &loader_ver).await?
-        }
-        "quilt" => {
-            let loader_ver = match &space.loader_version {
-                Some(v) => v.clone(),
-                None => {
-                    let list = crate::loaders::quilt_loader_versions(&http, &space.mc_version).await?;
-                    list.first()
-                        .cloned()
-                        .ok_or("Quilt isn't available for this Minecraft version")?
-                }
-            };
-            space.loader_version = Some(loader_ver.clone());
-            crate::loaders::install_quilt(&http, &root, &space.mc_version, &loader_ver).await?
+        _ if loader_ver.is_empty() => space.installed_version_id.clone().unwrap_or_default(),
+        "fabric" | "legacyfabric" | "ornithe" | "quilt" => {
+            crate::loaders::install_meta_loader(&http, &root, &space.loader, &space.mc_version, &loader_ver).await?
         }
         "optifine" => {
-            let loader_ver = match &space.loader_version {
-                Some(v) => v.clone(),
-                None => {
-                    let list = crate::loaders::optifine_versions(&http, &space.mc_version).await?;
-                    list.first()
-                        .cloned()
-                        .ok_or("OptiFine isn't available for this Minecraft version")?
-                }
-            };
-            space.loader_version = Some(loader_ver.clone());
             crate::loaders::install_optifine(
                 &http,
                 &root,
@@ -133,10 +112,6 @@ pub async fn prepare_and_launch(
             .await?
         }
         "forge" | "neoforge" => {
-            let loader_ver = space
-                .loader_version
-                .clone()
-                .ok_or_else(|| format!("Pick a {} version first", space.loader))?;
             // need java first for the installer
             sink.emit("java", "Getting Java ready...", 0, 0);
             let base_json = crate::mojang::version_json_by_id(&http, &root, &space.mc_version).await?;
@@ -298,7 +273,12 @@ pub async fn prepare_and_launch(
     download_all(http.clone(), tasks, 32, stage_files).await?;
 
     // -- 5. java ---------------------------------------------------------------
-    let component = crate::mojang::java_component(&json);
+    let mut component = crate::mojang::java_component(&json);
+    if report.java > crate::jruntime::required_major(&component).unwrap_or(u32::MAX) {
+        component = crate::jruntime::component_for(report.java)
+            .ok_or_else(|| format!("A mod in this Space needs Java {}, which isn't available yet", report.java))?
+            .into();
+    }
     let java_path = match crate::jruntime::ensure_java(
         &http,
         &root,
@@ -389,6 +369,8 @@ pub async fn prepare_and_launch(
     if let Err(e) = crate::categories::push_shared_into_space(&root, space) {
         sink_emit(&sink_arc)("loader", &format!("Category settings skipped: {e}"), 0, 0);
     }
+
+    let _ = crate::servers_dat::repair(&space_root.join("servers.dat"));
 
     if actually_launch {
         run_java(&java_path, &args, &space_root, sink_emit(&sink_arc), on_exit).await?;
@@ -492,6 +474,10 @@ async fn run_java(
 
     let mut cmd = std::process::Command::new(java);
     cmd.current_dir(cwd);
+    // Java options set system-wide for other programs have no business here.
+    for name in ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "CLASSPATH"] {
+        cmd.env_remove(name);
+    }
     cmd.args(&args.jvm);
     cmd.arg(&args.main_class);
     cmd.args(&args.game);

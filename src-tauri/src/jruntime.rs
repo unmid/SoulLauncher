@@ -118,7 +118,20 @@ fn component_major(component: &str) -> Option<u32> {
         "java-runtime-beta" => Some(17),
         "java-runtime-gamma" | "java-runtime-gamma-snapshot" => Some(17),
         "java-runtime-delta" => Some(21),
+        "java-runtime-epsilon" => Some(25),
         _ => None, // unknown/future component -> treat as "latest available"
+    }
+}
+
+/// Mojang's name for the runtime that covers this Java version.
+pub fn component_for(major: u32) -> Option<&'static str> {
+    match major {
+        0..=8 => Some("jre-legacy"),
+        9..=16 => Some("java-runtime-alpha"),
+        17 => Some("java-runtime-gamma"),
+        18..=21 => Some("java-runtime-delta"),
+        22..=25 => Some("java-runtime-epsilon"),
+        _ => None,
     }
 }
 
@@ -136,21 +149,38 @@ pub async fn ensure_java(
     if let Some(path) = find_runtime_java(root, component, component_major(component)) {
         return Ok(path);
     }
-    if let Some(req_major) = component_major(component) {
-        if let Ok(any) = std::fs::read_dir(root.join("runtimes")) {
-            for entry in any.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if let Some(m) = component_major(&name) {
-                    if (req_major == 8 && m == 8) || (req_major != 8 && m >= req_major) {
-                        if let Some(p) = find_runtime_java(root, &name, Some(req_major)) {
-                            return Ok(p);
-                        }
-                    }
-                }
-            }
-        }
+    // Another runtime of the same version is just as good. A newer one is
+    // only the last resort: Forge for 1.20.1 breaks on Java 25, for example.
+    let local = |same: bool| {
+        let need = component_major(component)?;
+        let mut found: Vec<(u32, PathBuf)> = std::fs::read_dir(root.join("runtimes"))
+            .ok()?
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                let have = component_major(&name)?;
+                let fits = have == need || !same && need != 8 && have > need;
+                fits.then(|| find_runtime_java(root, &name, Some(need))).flatten().map(|p| (have, p))
+            })
+            .collect();
+        found.sort();
+        found.into_iter().next().map(|x| x.1)
+    };
+    if let Some(path) = local(true) {
+        return Ok(path);
     }
+    match fetch_java(http, root, component, progress).await {
+        Ok(path) => Ok(path),
+        Err(e) => local(false).ok_or(e),
+    }
+}
 
+async fn fetch_java(
+    http: &reqwest::Client,
+    root: &PathBuf,
+    component: &str,
+    progress: Arc<dyn Fn(u64, u64) + Send + Sync>,
+) -> Result<PathBuf, String> {
     // 2. fetch the runtime catalog
     let index: Value = http
         .get(RUNTIME_INDEX)

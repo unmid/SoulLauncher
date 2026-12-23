@@ -385,11 +385,12 @@ pub fn build_launch_args(
     let mut jvm: Vec<String>;
     let mut game: Vec<String>;
 
-    if let Some(arguments) = json.get("arguments") {
+    let legacy_only = json.get("minecraftArguments").and_then(|x| x.as_str());
+    if let (Some(arguments), None) = (json.get("arguments"), legacy_only) {
         // Modern format (1.13+)
         jvm = expand_args_array(arguments.get("jvm").unwrap_or(&Value::Null), ctx, vars);
         game = expand_args_array(arguments.get("game").unwrap_or(&Value::Null), ctx, vars);
-    } else if let Some(legacy) = json.get("minecraftArguments").and_then(|x| x.as_str()) {
+    } else if let Some(legacy) = legacy_only {
         // Legacy format (<= 1.12.2)
         jvm = vec![
             "-Djava.library.path=${natives_directory}".to_string(),
@@ -403,6 +404,10 @@ pub fn build_launch_args(
             .into_iter()
             .map(|s| substitute(&s, vars))
             .collect();
+        // A loader profile on top may still bring its own extras (Ornithe).
+        let extras = json.get("arguments").unwrap_or(&Value::Null);
+        jvm.extend(expand_args_array(extras.get("jvm").unwrap_or(&Value::Null), ctx, vars));
+        game.extend(expand_args_array(extras.get("game").unwrap_or(&Value::Null), ctx, vars));
         // Legacy tweakers (Forge) may add JVM bits via "+tweakers"
         if let Some(tweakers) = json.get("+tweakers").and_then(|x| x.as_array()) {
             for t in tweakers {
@@ -525,11 +530,24 @@ pub fn collect_libraries(json: &Value, ctx: &HostCtx) -> Vec<LibraryEntry> {
             natives = best;
         }
 
+        // Loader profiles name the classifier only ("natives": {"windows": ...}),
+        // e.g. Legacy Fabric's lwjgl-platform. There is no plain jar then either.
+        let named_natives = lib.get("natives").filter(|_| downloads.is_null());
+        if let Some(map) = named_natives {
+            let os = if ctx.is_windows { "windows" } else if cfg!(target_os = "macos") { "osx" } else { "linux" };
+            natives = map.get(os).and_then(|c| c.as_str()).and_then(|classifier| {
+                let classifier = classifier.replace("${arch}", if ctx.is_x86_64 { "64" } else { "32" });
+                let path = maven_path(&format!("{name}:{classifier}"))?;
+                let base = lib.get("url").and_then(|x| x.as_str()).unwrap_or("https://libraries.minecraft.net/");
+                Some(Artifact { url: format!("{}/{path}", base.trim_end_matches('/')), path, sha1: None, size: 0 })
+            });
+        }
+
         // No declared artifact: build from maven coordinates (mod loaders).
         // Only when the library has no natives part - natives-only libraries
         // (legacy lwjgl/jinput) have no plain jar and would 404 otherwise.
         let artifact = artifact.or_else(|| {
-            if natives.is_some() {
+            if natives.is_some() || named_natives.is_some() {
                 return None;
             }
             let base = lib
@@ -815,6 +833,17 @@ mod tests {
     }
 
     #[test]
+    fn loader_profile_on_a_legacy_version_keeps_the_game_arguments() {
+        let parent = json!({"mainClass":"a.Main","minecraftArguments":"--username ${auth_player_name}","libraries":[]});
+        let child = json!({"mainClass":"k.Knot","libraries":[],"arguments":{"jvm":["-Dfabric.gameVersion=1.8.9"],"game":[]}});
+        let ctx = HostCtx { is_windows: true, is_x86_64: true };
+        let args = build_launch_args(&merge_version_json(&parent, &child), &ctx, &vars(), 2, "").unwrap();
+        assert_eq!(args.main_class, "k.Knot");
+        assert!(args.jvm.iter().any(|a| a == "-cp") && args.jvm.iter().any(|a| a == "-Dfabric.gameVersion=1.8.9"));
+        assert_eq!(args.game[0], "--username");
+    }
+
+    #[test]
     fn merge_inherits_child_first() {
         let parent = json!({"mainClass":"base.Main","libraries":[{"name":"a:b:1"}],"arguments":{"jvm":["-Da=1"],"game":["--base"]},"downloads":{"client":{"url":"x"}}});
         let child = json!({"inheritsFrom":"1.21.1","mainClass":"fabric.Main","libraries":[{"name":"f:g:2"}],"arguments":{"jvm":["-Df=1"],"game":["--f"]}});
@@ -863,6 +892,18 @@ mod tests {
         assert_eq!(cmp_version("9.6", "9.6"), std::cmp::Ordering::Equal);
         // Legacy Fabric's patched LWJGL must beat vanilla's nightly build.
         assert_eq!(cmp_version("2.9.4+legacyfabric.18", "2.9.4-nightly-20150209"), std::cmp::Ordering::Greater);
+    }
+
+    #[test]
+    fn natives_named_without_downloads() {
+        let json = serde_json::json!({"libraries": [{
+            "name": "org.lwjgl.lwjgl:lwjgl-platform:2.9.4+legacyfabric.18",
+            "url": "https://maven.legacyfabric.net/",
+            "natives": {"windows": "natives-windows", "osx": "natives-osx", "linux": "natives-linux"}
+        }]});
+        let libs = collect_libraries(&json, &HostCtx { is_windows: true, is_x86_64: true });
+        assert!(libs[0].artifact.is_none());
+        assert_eq!(libs[0].natives.as_ref().unwrap().url, "https://maven.legacyfabric.net/org/lwjgl/lwjgl/lwjgl-platform/2.9.4+legacyfabric.18/lwjgl-platform-2.9.4+legacyfabric.18-natives-windows.jar");
     }
 
     #[test]

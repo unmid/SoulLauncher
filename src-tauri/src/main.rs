@@ -4,12 +4,15 @@
 mod accounts;
 mod categories;
 mod content;
+mod crash;
 mod download;
 mod hardware;
 mod jruntime;
 mod launch;
 mod loaders;
 mod icongen;
+mod modfix;
+mod modmeta;
 mod modpack;
 mod mojang;
 mod profile;
@@ -100,15 +103,7 @@ async fn list_loader_versions(
     loader: String,
     mc_version: String,
 ) -> Result<Vec<String>, String> {
-    match loader.as_str() {
-        "fabric" => loaders::fabric_loader_versions(&state.http, &mc_version).await,
-        "legacyfabric" => loaders::legacy_fabric_loader_versions(&state.http, &mc_version).await,
-        "quilt" => loaders::quilt_loader_versions(&state.http, &mc_version).await,
-        "forge" => loaders::forge_versions(&state.http, &mc_version).await,
-        "neoforge" => loaders::neoforge_versions(&state.http, &mc_version).await,
-        "optifine" => loaders::optifine_versions(&state.http, &mc_version).await,
-        _ => Ok(vec![]),
-    }
+    loaders::versions(&state.http, &loader, &mc_version).await
 }
 
 /// Versions already downloaded on this PC (versions/<id>/<id>.json exists).
@@ -189,6 +184,7 @@ fn update_space(state: State<AppState>, space: spaces::Space) -> Result<spaces::
         }
         next.created_at = old.created_at;
         next.last_played = old.last_played;
+        next.mods_checked_at = old.mods_checked_at;
         // These are owned by their own commands. Taking them from the
         // caller let an edit dialog opened earlier roll back mods installed
         // since, and setting the category here skipped detaching the old
@@ -389,7 +385,7 @@ fn export_space(state: State<AppState>, space_id: String, path: String) -> Resul
 /// Validate + create a new (empty) Space from an exported file, then
 /// re-download its mods/resourcepacks/shaders in the background (best effort).
 #[tauri::command]
-fn import_space(state: State<AppState>, path: String) -> Result<spaces::Space, String> {
+fn import_space(app: AppHandle, state: State<AppState>, path: String) -> Result<spaces::Space, String> {
     let raw = std::fs::read_to_string(&path).map_err(|e| format!("Can't read the file: {e}"))?;
     let export = spaces::validate_import(&raw)?;
     let mc = export.mc_version.clone();
@@ -409,6 +405,7 @@ fn import_space(state: State<AppState>, path: String) -> Result<spaces::Space, S
         ram_gb: export.ram_gb,
         category_id: None,
         shortcut: None,
+        mods_checked_at: 0,
     };
     let saved = space.clone();
     state.modify_spaces(|all| {
@@ -422,17 +419,33 @@ fn import_space(state: State<AppState>, path: String) -> Result<spaces::Space, S
         let root = state.root.clone();
         let sid = space.id.clone();
         let mods = export.mods.clone();
+        let label = space.name.clone();
         tauri::async_runtime::spawn(async move {
-            for m in mods {
+            let total = mods.len() as u64;
+            let mut failed: Vec<String> = Vec::new();
+            for (i, m) in mods.into_iter().enumerate() {
+                emit_progress(&app, &sid, "files", &format!("Setting up {label}"), i as u64, total);
                 let source = if m.source.is_empty() { "modrinth".to_string() } else { m.source };
                 let kind = if m.kind.is_empty() { "mod".to_string() } else { m.kind };
-                if let Ok(installed) = content::install_content(&http, &root, &sid, &source, &kind, &m.project_id, &mc, &loader).await {
-                    let _ = spaces::modify_space(&root, &sid, |s| {
-                        s.mods.retain(|x| x.project_id != installed.project_id);
-                        s.mods.push(installed);
-                        Ok(())
-                    });
+                match content::install_content(&http, &root, &sid, &source, &kind, &m.project_id, &mc, &loader).await {
+                    Ok(installed) => {
+                        let _ = spaces::modify_space(&root, &sid, |s| {
+                            s.mods.retain(|x| x.project_id != installed.project_id);
+                            s.mods.push(installed);
+                            Ok(())
+                        });
+                    }
+                    Err(e) => {
+                        record_log(&app, &root, "error", "import", &e);
+                        failed.push(e);
+                    }
                 }
+            }
+            let _ = modfix::check(&http, &root, &sid, false, false, &|_| {}).await;
+            if failed.is_empty() {
+                emit_progress(&app, &sid, "ready", &format!("{label} is ready"), 0, 0);
+            } else {
+                emit_progress(&app, &sid, "error", &format!("{label} is ready, but {} couldn't be added: {}", failed.len(), failed.join("; ")), 0, 0);
             }
         });
     }
@@ -651,6 +664,7 @@ async fn content_details(
 
 #[tauri::command]
 async fn install_content(
+    app: AppHandle,
     state: State<'_, AppState>,
     space_id: String,
     source: String,
@@ -692,7 +706,52 @@ async fn install_content(
         space.mods.retain(|m| !same(m));
         space.mods.push(installed);
         Ok(space.clone())
-    })
+    })?;
+    // Bring along what a mod needs (Fabric API and friends) right away.
+    if kind == "mod" {
+        let app2 = app.clone();
+        let sid = space_id.clone();
+        let say = move |line: &str| emit_progress(&app2, &sid, "mods", line, 0, 0);
+        match modfix::check(&state.http, &state.root, &space_id, false, false, &say).await {
+            Ok(report) => {
+                emit_progress(&app, &space_id, if report.is_quiet() { "idle" } else { "mods-fixed" }, &report.summary(), 0, 0);
+            }
+            Err(e) => record_log(&app, &state.root, "error", "mods", &e),
+        }
+    }
+    state.modify_space(&space_id, |space| Ok(space.clone()))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModCheck {
+    space: spaces::Space,
+    report: modfix::Report,
+    summary: String,
+}
+
+/// "Update mods": newest compatible builds, missing requirements added.
+#[tauri::command]
+async fn check_mods(app: AppHandle, state: State<'_, AppState>, space_id: String, update: bool) -> Result<ModCheck, String> {
+    if state.is_running(&space_id) {
+        return Err("Close Minecraft first, its mods are in use".into());
+    }
+    let say = |line: &str| emit_progress(&app, &space_id, "mods", line, 0, 0);
+    let result = modfix::check(&state.http, &state.root, &space_id, false, update, &say).await;
+    emit_progress(&app, &space_id, "idle", "", 0, 0);
+    let report = result?;
+    let space = state.modify_space(&space_id, |space| Ok(space.clone()))?;
+    if !report.is_quiet() {
+        record_log(&app, &state.root, "info", "mods", &format!("{}: {}", space.name, report.summary()));
+    }
+    Ok(ModCheck { space, summary: report.summary(), report })
+}
+
+fn emit_progress(app: &AppHandle, space_id: &str, stage: &str, message: &str, done: u64, total: u64) {
+    let _ = app.emit(
+        "space-progress",
+        ProgressPayload { space_id: space_id.into(), stage: stage.into(), message: message.into(), done, total },
+    );
 }
 
 #[tauri::command]
@@ -705,12 +764,27 @@ fn reconcile_content(
     let exists = |m: &spaces::SpaceMod| {
         content::content_file_exists(&state.root, &space_id, &m.kind, m.world.as_deref(), &m.file_name)
     };
-    // Only write when something actually vanished (this runs on every view).
-    if current.mods.iter().all(|m| exists(m)) {
+    // Jars dropped straight into the folder belong in the list too.
+    let extra: Vec<spaces::SpaceMod> = std::fs::read_dir(spaces::space_mods_dir(&state.root, &space_id))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.to_lowercase().ends_with(".jar") && !current.mods.iter().any(|m| m.kind == "mod" && m.file_name == *n))
+                .map(|n| modfix::local_record(&n, n.trim_end_matches(".jar")))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Only write when something actually changed (this runs on every view).
+    if extra.is_empty() && current.mods.iter().all(|m| exists(m)) {
         return Ok(current.clone());
     }
     state.modify_space(&space_id, |space| {
         space.mods.retain(|m| exists(m));
+        for m in extra {
+            if !space.mods.iter().any(|x| x.kind == "mod" && x.file_name == m.file_name) {
+                space.mods.push(m);
+            }
+        }
         Ok(space.clone())
     })
 }
@@ -966,7 +1040,14 @@ async fn hardware_scan() -> hardware::HardwareInfo {
             cpu_cores: 4,
             ram_total_gb: 8.0,
             gpu_name: "Unknown GPU".into(),
+            vulkan: hardware::has_vulkan(),
         })
+}
+
+/// Quick answer for the version picker, without the full hardware scan.
+#[tauri::command]
+fn has_vulkan() -> bool {
+    hardware::has_vulkan()
 }
 
 #[tauri::command]
@@ -1188,6 +1269,7 @@ async fn install_modpack(
         ram_gb: None,
         category_id: None,
         shortcut: None,
+        mods_checked_at: 0,
     };
     if !loaders::LOADER_KINDS.contains(&space.loader.as_str()) {
         space.loader = "vanilla".into();
@@ -1237,6 +1319,7 @@ async fn import_modpack_file(
         ram_gb: None,
         category_id: None,
         shortcut: None,
+        mods_checked_at: 0,
     };
     if !loaders::LOADER_KINDS.contains(&space.loader.as_str()) {
         space.loader = "vanilla".into();
@@ -1400,6 +1483,7 @@ fn import_content_files(
             file_name: file_name.clone(),
             kind: resolved_kind,
             world: target_world,
+            disabled: None,
         };
         records.push(record);
     }
@@ -1504,10 +1588,10 @@ struct LogPayload {
     message: String,
 }
 
-fn record_log(app: &AppHandle, root: &PathBuf, level: &str, source: &str, message: &str) {
+fn show_log(app: &AppHandle, level: &str, source: &str, message: &str) -> Option<LogPayload> {
     let clean = message.replace('\r', "").trim().to_string();
     if clean.is_empty() {
-        return;
+        return None;
     }
     let payload = LogPayload {
         timestamp: std::time::SystemTime::now()
@@ -1518,17 +1602,25 @@ fn record_log(app: &AppHandle, root: &PathBuf, level: &str, source: &str, messag
         source: source.to_string(),
         message: clean,
     };
+    let _ = app.emit("app-log", payload.clone());
+    Some(payload)
+}
+
+fn record_log(app: &AppHandle, root: &PathBuf, level: &str, source: &str, message: &str) {
+    let Some(payload) = show_log(app, level, source, message) else { return };
     if let Ok(line) = serde_json::to_string(&payload) {
         let path = root.join("logs").join("soul.log");
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 5 * 1024 * 1024) {
+            let _ = std::fs::rename(&path, path.with_extension("old.log"));
         }
         use std::io::Write;
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(file, "{line}");
         }
     }
-    let _ = app.emit("app-log", payload);
 }
 
 #[tauri::command]
@@ -1625,8 +1717,21 @@ async fn launch_space(
         let sid2 = sid.clone();
         let app3 = app2.clone();
         let log_root2 = log_root.clone();
+        let last_line = Mutex::new(String::new());
         let emit = Arc::new(move |stage: &str, message: &str, done: u64, total: u64| {
-            record_log(&app3, &log_root2, if stage == "error" { "error" } else { "info" }, stage, message);
+            if stage == "log" {
+                // The game's own output is already in soul-game.log.
+                show_log(&app3, "info", stage, message);
+                return;
+            }
+            // A download reports the same line several times a second.
+            let repeated = {
+                let mut last = last_line.lock().unwrap_or_else(|e| e.into_inner());
+                std::mem::replace(&mut *last, message.to_string()) == message
+            };
+            if !repeated {
+                record_log(&app3, &log_root2, if stage == "error" { "error" } else { "info" }, stage, message);
+            }
             let _ = app3.emit(
                 "space-progress",
                 ProgressPayload {
@@ -1646,9 +1751,13 @@ async fn launch_space(
         let on_exit: Arc<launch::ExitFn> = Arc::new(move |code| {
             running2.lock().unwrap_or_else(|e| e.into_inner()).insert(sid_exit.clone(), false);
             let crashed = matches!(code, Some(c) if c != 0);
+            let game_log = spaces::space_dir(&log_root_exit, &sid_exit).join("soul-game.log");
             let message = match code {
                 Some(0) => "Minecraft closed".to_string(),
-                Some(c) => format!("Minecraft crashed (exit code {c}). Details are in soul-game.log in the Space folder"),
+                Some(c) => match crash::explain(&game_log) {
+                    Some(why) => format!("Minecraft crashed. {why}"),
+                    None => format!("Minecraft crashed (exit code {c}). Details are in soul-game.log in the Space folder"),
+                },
                 None => "Minecraft was stopped".to_string(),
             };
             record_log(&app_exit, &log_root_exit, if crashed { "error" } else { "info" }, "minecraft", &message);
@@ -1707,9 +1816,6 @@ async fn launch_space(
                     s.last_played = Some(now);
                     if s.mc_version == space.mc_version && s.loader == space.loader {
                         s.installed_version_id = Some(outcome.version_id.clone());
-                        if s.loader_version.is_none() {
-                            s.loader_version = space.loader_version.clone();
-                        }
                     }
                     Ok(())
                 });
@@ -1815,6 +1921,18 @@ fn main() {
         std::process::exit(code);
     }
 
+    // `--checkmods <spaceId> [--update]`: what the mod check would do, for real.
+    if let Some(pos) = argv.iter().position(|a| a == "--checkmods") {
+        let id = argv.get(pos + 1).cloned().unwrap_or_default();
+        let update = argv.iter().any(|a| a == "--update");
+        let http = reqwest::Client::new();
+        let result = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(modfix::check(&http, &root, &id, false, update, &|line| println!("  {line}")));
+        println!("{}", serde_json::to_string_pretty(&result.map_err(|e| format!("FAILED: {e}"))).unwrap_or_default());
+        return;
+    }
+
     let http = reqwest::Client::builder()
         .user_agent(concat!("SoulLauncher/", env!("CARGO_PKG_VERSION")))
         .pool_max_idle_per_host(64)
@@ -1866,6 +1984,7 @@ fn main() {
             content_details,
             install_content,
             reconcile_content,
+            check_mods,
             remove_content,
             install_modpack,
             import_modpack_file,
@@ -1885,6 +2004,7 @@ fn main() {
             set_cape,
             upload_skin,
             hardware_scan,
+            has_vulkan,
             recommended_ram,
             storage_breakdown,
             clean_storage_junk,
@@ -1933,7 +2053,9 @@ fn selftest(root: PathBuf, settings: store::Settings, mc: String, loader: String
             access_token: None,
             xuid: None,
         };
-        let mut space = spaces::Space {
+        // `--selftest space:<id>` launches a saved Space instead of an empty one.
+        let saved = mc.strip_prefix("space:").and_then(|id| spaces::load_spaces(&root).into_iter().find(|s| s.id == id));
+        let mut space = saved.unwrap_or_else(|| spaces::Space {
             id: "selftest-space".into(),
             name: "SelfTest".into(),
             icon: "rocket".into(),
@@ -1948,7 +2070,8 @@ fn selftest(root: PathBuf, settings: store::Settings, mc: String, loader: String
             ram_gb: Some(2),
             category_id: None,
             shortcut: None,
-        };
+            mods_checked_at: 0,
+        });
 
         let emit = Arc::new(|stage: &str, message: &str, done: u64, total: u64| {
             if total > 0 {
@@ -1963,8 +2086,12 @@ fn selftest(root: PathBuf, settings: store::Settings, mc: String, loader: String
             }
         });
         let sink = ProgressSink::new(emit);
-        let on_exit: Arc<launch::ExitFn> = Arc::new(|code| {
-            println!("\n[exit] game process closed with code: {code:?}");
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let closed2 = closed.clone();
+        let log = spaces::space_dir(&root, &space.id).join("soul-game.log");
+        let on_exit: Arc<launch::ExitFn> = Arc::new(move |code| {
+            println!("\n[exit] game process closed with code: {code:?} {}", crash::explain(&log).unwrap_or_default());
+            closed2.store(true, std::sync::atomic::Ordering::SeqCst);
         });
 
         match launch::prepare_and_launch(
@@ -1982,6 +2109,12 @@ fn selftest(root: PathBuf, settings: store::Settings, mc: String, loader: String
         {
             Ok(outcome) => {
                 println!("\n[ok] resolved version: {}", outcome.version_id);
+                if run {
+                    // The game's window is what's being tested: stay until it closes.
+                    while !closed.load(std::sync::atomic::Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    }
+                }
                 0
             }
             Err(e) => {

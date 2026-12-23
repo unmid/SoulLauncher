@@ -22,6 +22,9 @@ pub struct SpaceMod {
     /// Datapacks live per-world (saves/<world>/datapacks); None = space library.
     #[serde(default)]
     pub world: Option<String>,
+    /// Why the launcher switched this mod off; None = it's on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<String>,
 }
 
 fn default_kind() -> String {
@@ -60,6 +63,9 @@ pub struct Space {
     /// remove the exact file, even after a rename).
     #[serde(default)]
     pub shortcut: Option<String>,
+    /// When its mods were last checked for newer versions.
+    #[serde(default)]
+    pub mods_checked_at: u64,
 }
 
 impl Space {
@@ -80,6 +86,7 @@ impl Space {
             ram_gb: None,
             category_id: None,
             shortcut: None,
+            mods_checked_at: 0,
         }
     }
 }
@@ -426,6 +433,7 @@ mod tests {
             ram_gb: None,
             category_id: None,
             shortcut: None,
+            mods_checked_at: 0,
         }
     }
 
@@ -438,6 +446,7 @@ mod tests {
             file_name: "some-mod.jar".into(),
             kind: kind.into(),
             world: None,
+            disabled: None,
         }
     }
 
