@@ -148,7 +148,8 @@ export default function App() {
   // Releases are published to GitHub as version tags; the updater applies the
   // latest release in place so users never reinstall the app manually.
   useEffect(() => {
-    if (!ready || !DESKTOP_RUNTIME) return undefined
+    // The portable exe must not update itself: the updater runs the installer.
+    if (!ready || !DESKTOP_RUNTIME || import.meta.env.VITE_PORTABLE) return undefined
     let cancelled = false
     ;(async () => {
       try {
