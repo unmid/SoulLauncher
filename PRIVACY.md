@@ -1,6 +1,6 @@
 # Privacy policy
 
-Soul Launcher has no telemetry and no ads. Settings, accounts and logs are stored on your computer. Saved sign-in tokens are kept in the system credential store.
+Soul Launcher has no telemetry and no ads. Settings, accounts and logs are stored on your computer. The Microsoft refresh token is kept in the system credential store. The Minecraft access token is stored in `accounts.json` on your computer.
 
 The launcher does connect to online services. Each one receives your IP address and the data needed for the request.
 
