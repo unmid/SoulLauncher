@@ -5,11 +5,7 @@ import {
   IconSun, IconMoon, IconBolt, IconCpu, IconGpu, IconRam, IconCheck, IconUpdate, IconExternal,
   IconInfo, IconGithub, IconDiscord, IconRefresh, IconSearch, IconDownload,
 } from './icons.jsx'
-
-const ACCENTS = [
-  ['#5eead4', 'Engine'], ['#38bdf8', 'Sky'], ['#fbbf24', 'Honey'], ['#fb7185', 'Rose'],
-  ['#34d399', 'Leaf'], ['#a78bfa', 'Iris'], ['#f87171', 'Crimson'], ['#2dd4bf', 'Lagoon'],
-]
+import { ACCENTS, currentAccent } from './theme.js'
 
 const TABS = [
   { id: 'appearance', label: 'Appearance', icon: IconBrush },
@@ -45,7 +41,7 @@ function AppearanceTab({ settings, saveSettings }) {
   return (
     <>
       <section className="settings-card">
-        <div className="settings-card-title"><IconBrush size={16} /> Look &amp; feel</div>
+        <div className="settings-card-title"><IconBrush size={16} /> Look</div>
         <div className="field">
           <label className="field-label">Theme</label>
           <div className="segment">
@@ -61,17 +57,17 @@ function AppearanceTab({ settings, saveSettings }) {
           <label className="field-label">Accent color</label>
           <div className="color-row">
             {ACCENTS.map(([c, name]) => (
-              <button key={c} className={`color-dot ${settings.accent === c ? 'selected' : ''}`} style={{ background: c }} onClick={() => set({ accent: c })} title={name} />
+              <button key={c} className={`color-dot ${currentAccent(settings.accent) === c ? 'selected' : ''}`} style={{ background: c }} onClick={() => set({ accent: c })} title={name} />
             ))}
           </div>
         </div>
       </section>
 
       <section className="settings-card">
-        <div className="settings-card-title"><IconSparkle size={16} /> Atmosphere</div>
-        <Toggle title="Home wallpapers" sub="A slow, cinematic slideshow behind the Home screen" value={settings.wallpapers !== false} onChange={(v) => set({ wallpapers: v })} icon={IconLayers} />
-        <Toggle title="Animations" sub="Turn off for a plain, instant UI" value={settings.animations !== false} onChange={(v) => set({ animations: v })} icon={IconSparkle} />
-        <Toggle title="Background music" sub="A rotating station from your musics folder (quietens while you play)" value={settings.music !== false} onChange={(v) => set({ music: v })} icon={IconMusic} />
+        <div className="settings-card-title"><IconSparkle size={16} /> Background</div>
+        <Toggle title="Home wallpapers" sub="Slideshow behind the Home page" value={settings.wallpapers !== false} onChange={(v) => set({ wallpapers: v })} icon={IconLayers} />
+        <Toggle title="Animations" sub="Turn off for an instant interface" value={settings.animations !== false} onChange={(v) => set({ animations: v })} icon={IconSparkle} />
+        <Toggle title="Background music" sub="Pauses while you play" value={settings.music !== false} onChange={(v) => set({ music: v })} icon={IconMusic} />
         <div className="opt-toggle-row">
           <div className="toggle-left">
             <IconMusic size={16} />
@@ -93,7 +89,7 @@ function AppearanceTab({ settings, saveSettings }) {
 
       <section className="settings-card">
         <div className="settings-card-title"><IconGear size={16} /> Behavior</div>
-        <Toggle title="Hide launcher while playing" sub="Soul minimizes when the game starts and comes back when you quit" value={settings.closeOnPlay !== false} onChange={(v) => set({ closeOnPlay: v })} icon={IconGear} />
+        <Toggle title="Hide launcher while playing" sub="It comes back when you quit the game" value={settings.closeOnPlay !== false} onChange={(v) => set({ closeOnPlay: v })} icon={IconGear} />
       </section>
     </>
   )
@@ -106,15 +102,13 @@ const PRESETS = [
     id: 'balanced',
     name: 'Balanced',
     icon: IconSparkle,
-    desc: 'Smooth play with good graphics. Sane JVM flags, moderate render distance.',
-    tags: ['Stable', 'Pretty', 'Everyday'],
+    desc: 'Good graphics, FPS limited to 144.',
   },
   {
     id: 'performance',
     name: 'Performance',
     icon: IconBolt,
-    desc: 'Max FPS. Aggressive GC tuning, lower render distance, fast graphics in options.txt.',
-    tags: ['FPS first', 'Low-end friend', 'Competitive'],
+    desc: 'Most FPS: fast graphics, no smooth lighting, fewer particles.',
   },
 ]
 
@@ -160,7 +154,7 @@ function PerformanceTab({ settings, saveSettings, notify }) {
               <div className="hw-grid">
                 <div className="hw-item"><IconCpu size={17} /><div><div className="hw-label">CPU</div><div className="hw-value">{hw.cpuName} · {hw.cpuCores} cores</div></div></div>
                 <div className="hw-item"><IconRam size={17} /><div><div className="hw-label">RAM</div><div className="hw-value">{Number(hw.ramTotalGb).toFixed(0)} GB · recommended {recommended ?? '…'} GB for Minecraft</div></div></div>
-                <div className="hw-item"><IconGpu size={17} /><div><div className="hw-label">GPU</div><div className="hw-value">{hw.gpuName}</div></div></div>
+                <div className="hw-item"><IconGpu size={17} /><div><div className="hw-label">GPU</div><div className="hw-value">{hw.gpuName}{hw.vulkan === false ? ' · no Vulkan' : ''}</div></div></div>
               </div>
             ) : (
               <div className="hw-grid">
@@ -188,7 +182,6 @@ function PerformanceTab({ settings, saveSettings, notify }) {
             <p.icon size={24} />
             <span className="preset-name">{p.name}</span>
             <span className="preset-desc">{p.desc}</span>
-            <span className="preset-tags">{p.tags.map((t) => <span key={t} className="tag">{t}</span>)}</span>
             {mode === p.id && <span className="preset-check"><IconCheck size={13} /> Active</span>}
           </button>
         ))}
@@ -196,19 +189,25 @@ function PerformanceTab({ settings, saveSettings, notify }) {
 
       <section className="settings-card">
         <Toggle
-          title="Apply automatically"
-          sub="Re-apply the preset to every Space right before launch."
+          title="Apply on every start"
+          sub="Resets the game's video settings to the preset on every start. Off: applied once, then your in-game changes stay."
           value={!!settings.optimizeAuto}
           onChange={(v) => saveSettings({ ...settings, optimizeAuto: v })}
           icon={IconBolt}
         />
         <div className="preset-note">
-          {mode === 'off'
-            ? 'No preset selected — pick Balanced or Performance above.'
-            : settings.optimizeAuto
-              ? `The ${mode} preset will be applied to options.txt and JVM flags on every launch.`
-              : `The ${mode} preset is saved and used on launch (auto re-apply is off).`}
+          {mode === 'off' ? 'No preset is on.' : 'Soul Client Spaces keep their own video settings.'}
         </div>
+      </section>
+
+      <section className="settings-card">
+        <Toggle
+          title="Update mods automatically"
+          sub="Twice a day, before the game starts, mods move to the newest version that fits. Broken or missing ones are always repaired."
+          value={settings.autoUpdateMods !== false}
+          onChange={(v) => saveSettings({ ...settings, autoUpdateMods: v })}
+          icon={IconUpdate}
+        />
       </section>
 
       <section className="settings-card">
@@ -218,7 +217,7 @@ function PerformanceTab({ settings, saveSettings, notify }) {
         {advanced && (
           <div className="adv-body">
             <div className="field">
-              <label className="field-label">Memory for Minecraft — {ramGb} GB {recommended ? <span className="field-hint">(recommended for your PC: {recommended} GB)</span> : null}</label>
+              <label className="field-label">Memory for Minecraft: {ramGb} GB {recommended ? <span className="field-hint">(recommended for your PC: {recommended} GB)</span> : null}</label>
               <input
                 type="range" min="2" max="16" step="1" value={ramGb}
                 className="ram-slider"
@@ -228,7 +227,7 @@ function PerformanceTab({ settings, saveSettings, notify }) {
               <div className="ram-marks"><span>2 GB</span><span>16 GB</span></div>
             </div>
             <div className="field">
-              <label className="field-label">Render distance — {renderDist} chunks</label>
+              <label className="field-label">Render distance: {renderDist} chunks</label>
               <input
                 type="range" min="2" max="16" step="1" value={renderDist}
                 className="ram-slider"
@@ -246,7 +245,7 @@ function PerformanceTab({ settings, saveSettings, notify }) {
                 onChange={(e) => saveSettings({ ...settings, extraJvmArgs: e.target.value })}
                 spellCheck={false}
               />
-              <div className="field-hint">Only touch this if you know what you're doing — bad flags can break the game.</div>
+              <div className="field-hint">Wrong arguments can keep the game from starting.</div>
             </div>
           </div>
         )}
@@ -334,7 +333,7 @@ function StorageTab({ notify }) {
         )}
         <div className="security-note">
           <IconShield size={14} />
-          <span>Everything Soul stores lives on your PC only. Cleaning never touches your worlds, mods, accounts or game files — only caches, temp downloads and logs.</span>
+          <span>Everything Soul stores lives on your PC only. Cleaning never touches your worlds, mods, accounts or game files, only caches, temp downloads and logs.</span>
         </div>
       </section>
     </>
@@ -420,7 +419,7 @@ function UpdatesTab({ notify }) {
                 </div>
                 <div className="update-progress-text">
                   {pct != null
-                    ? `Downloading update — ${fmtBytes(downloading.done)} / ${fmtBytes(downloading.total)} (${pct}%)`
+                    ? `Downloading: ${fmtBytes(downloading.done)} / ${fmtBytes(downloading.total)} (${pct}%)`
                     : 'Downloading update…'}
                 </div>
                 <div className="toggle-sub">Soul closes and the installer opens by itself when the download finishes.</div>
@@ -443,7 +442,7 @@ function UpdatesTab({ notify }) {
           <div className="update-good">
             <span className="update-good-icon"><IconCheck size={24} /></span>
             <div>
-              <div className="update-title">You're on the latest version — v{info.current}</div>
+              <div className="update-title">You're on the latest version, v{info.current}</div>
               <div className="toggle-sub">We'll tell you here the moment a new release drops on GitHub.</div>
             </div>
           </div>
@@ -465,7 +464,7 @@ function UpdatesTab({ notify }) {
         <div className="fork-note">
           <IconInfo size={14} />
           <span>
-            Soul Launcher is a <strong>fork of OpenLauncher</strong> — an open-source Minecraft launcher by
+            Soul Launcher is a <strong>fork of OpenLauncher</strong>, an open-source Minecraft launcher by
             CesarGarza55 (CodevBox). The Microsoft sign-in window shows OpenLauncher's name because both launchers
             share its official authentication service.
           </span>
@@ -589,7 +588,7 @@ export default function SettingsPage({ settings, saveSettings, notify }) {
       <div className="content-head">
         <div>
           <h1 className="page-title">Settings</h1>
-          <p className="page-sub">Make Soul yours — looks, performance, storage and updates in one place.</p>
+          <p className="page-sub">Looks, performance, storage and updates.</p>
         </div>
       </div>
 

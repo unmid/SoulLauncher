@@ -1,0 +1,25 @@
+{
+	"required": true,
+	"package": "dev.soulclient.pvp.mixin",
+	"compatibilityLevel": "JAVA_8",
+	"client": [
+		"ClientPlayNetworkHandlerMixin",
+		"EntityRenderDispatcherMixin",
+		"GameGuiMixin",
+		"GameOptionsMixin",
+		"GameRendererMixin",
+		"InteractionManagerMixin",
+		"ItemInHandRendererMixin",
+		"KeyBindingAccessor",
+		"LivingEntityRendererMixin",
+		"MinecraftMixin",
+		"PlayerInventoryMixin",
+		"RenderAheadManagerMixin",
+		"ShaderLoaderMixin",
+		"WorldMixin",
+		"WorldRendererMixin"
+	],
+	"injectors": {
+		"defaultRequire": ${require}
+	}
+}

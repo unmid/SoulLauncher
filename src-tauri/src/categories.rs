@@ -15,7 +15,7 @@
 //!   * On Windows without symlink privilege (no Dev Mode / admin), we fall back
 //!     to atomic copy push (before launch) + pull (after exit). Same result,
 //!     just not instant while the game runs.
-//!   * `servers.dat` is gzipped NBT — see `servers_dat.rs` for the real parser.
+//!   * `servers.dat` is NBT — see `servers_dat.rs` for the real parser.
 //!     `options.txt` is `key:value` text. Both are validated on write so a bad
 //!     edit can never corrupt the shared truth.
 

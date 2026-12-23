@@ -1,0 +1,59 @@
+// Soul Client for Minecraft 1.8.9 (Ornithe loader, Feather mappings).
+plugins {
+	id 'net.fabricmc.fabric-loom-remap' version '1.17.+'
+	id 'ploceus' version '1.17.+'
+}
+
+base { archivesName = 'soul-client-189' }
+version = "${project.mod_version}+mc${project.minecraft_version}"
+group = 'dev.soulclient'
+
+ploceus { setIntermediaryGeneration(2) }
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	mappings ploceus.featherMappings(project.feather_build)
+	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+
+}
+
+// The HUD brain (modules, layout, drag editor) is the same one the modern
+// Soul Client uses, so a fix there reaches every version.
+sourceSets.main.java.srcDir '../soul-hud/src/common/java'
+
+processResources {
+	inputs.property 'version', project.version
+	filesMatching('fabric.mod.json') { expand 'version': project.version }
+	// A hook that another mod's update breaks should cost one feature, not the game.
+	// Test builds use -Pstrict so a hook that never applied can't go unnoticed.
+	def require = project.hasProperty('strict') ? 1 : 0
+	inputs.property 'require', require
+	filesMatching('soulclient.mixins.json') { expand 'require': require }
+}
+
+tasks.withType(JavaCompile).configureEach {
+	options.encoding = 'UTF-8'
+	options.release = 8
+}
+
+// Test driver: a second mod jar that runs scripted checks. Never part of the pack.
+sourceSets {
+	devtest {
+		compileClasspath += main.compileClasspath + main.output
+	}
+}
+
+tasks.register('devtestJar', Jar) {
+	from sourceSets.devtest.output
+	destinationDirectory = layout.buildDirectory.dir('devtest')
+	archiveBaseName = 'soul-devtest'
+	archiveClassifier = 'dev'
+}
+
+tasks.register('remapDevtestJar', net.fabricmc.loom.task.RemapJarTask) {
+	inputFile = tasks.devtestJar.archiveFile
+	destinationDirectory = layout.buildDirectory.dir('devtest')
+	archiveBaseName = 'soul-devtest'
+	archiveVersion = ''
+	classpath.from sourceSets.main.output
+}

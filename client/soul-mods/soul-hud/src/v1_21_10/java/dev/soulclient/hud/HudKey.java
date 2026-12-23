@@ -17,7 +17,7 @@ public final class HudKey {
                 "key.soulclient.hud",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_F6,
-                KeyBinding.Category.create(Identifier.of("soulclient", "main"))
+                KeyBinding.Category.create(Identifier.of("soulclient", "hud"))
         ));
     }
 }

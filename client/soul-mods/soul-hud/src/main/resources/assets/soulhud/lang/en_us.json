@@ -1,4 +1,5 @@
 {
   "key.soulclient.hud": "Toggle Soul HUD",
-  "category.soulclient": "Soul Client"
+  "category.soulclient": "Soul Client",
+  "key.category.soulclient.hud": "Soul Client HUD"
 }

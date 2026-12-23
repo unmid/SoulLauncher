@@ -40,7 +40,7 @@ class ShellErrorBoundary extends React.Component {
                 <div className="mods-empty-icon">!</div>
                 <div>Something glitched on this screen</div>
                 <div className="mods-empty-sub">
-                  Your Spaces and worlds are untouched — this is only a display hiccup.
+                  Your Spaces and worlds are untouched, this only affects the window.
                   {this.state.detail ? ` (${this.state.detail.slice(0, 120)})` : ''}
                 </div>
                 <div className="btn-row" style={{ marginTop: 8 }}>

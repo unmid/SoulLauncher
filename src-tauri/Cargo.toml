@@ -26,6 +26,7 @@ dirs = "6"
 open = "5"
 keyring = { version = "3", features = ["windows-native"] }
 flate2 = "1"
+toml = "0.8"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

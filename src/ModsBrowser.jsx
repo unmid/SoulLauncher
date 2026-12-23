@@ -6,6 +6,7 @@ import { useExit } from './useExit.js'
 import { IconSearch, IconPlus, IconCheck, IconX, IconDownload, IconCube, IconBrush, IconSparkle, IconRefresh, IconRocket, IconLayers, IconWarn } from './icons.jsx'
 
 const KINDS = [
+  { id: 'installed', label: 'Installed', icon: IconCheck, spaceOnly: true },
   { id: 'mod', label: 'Mods', icon: IconCube },
   { id: 'resourcepack', label: 'Resource Packs', icon: IconBrush },
   { id: 'shader', label: 'Shaders', icon: IconSparkle },
@@ -24,7 +25,7 @@ function installedRecord(items, source, projectId) {
 }
 
 export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onPick, onUnpick, directSpaceId = null, onDirectChange, onSpaceCreated, notify }) {
-  const [kind, setKind] = useState('mod')
+  const [kind, setKind] = useState(directSpaceId && spacesModList.length ? 'installed' : 'mod')
   const [source, setSource] = useState('modrinth')
   const [query, setQuery] = useState('')
   const [versionFilter, setVersionFilter] = useState(mcVersion || '')
@@ -74,14 +75,15 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
   const modsBlocked = loader === 'vanilla' || loader === 'optifine'
   // Modpacks and datapacks are never blocked: packs build their own Space and
   // datapacks work in vanilla.
-  const blocked = kind === 'mod' ? modsBlocked : kind === 'shader' ? loader === 'vanilla' : false
+  const isInstalled = kind === 'installed'
+  const blocked = isInstalled ? false : kind === 'mod' ? modsBlocked : kind === 'shader' ? loader === 'vanilla' : false
   const searchVersion = showAllVersions ? '' : (versionFilter.trim() || mcVersion || '')
   const targetVersion = versionFilter.trim() || mcVersion || ''
   const activeMods = directSpaceId ? directMods : spacesModList
   const isPackKind = kind === 'modpack'
 
   const doSearch = useCallback(async (q, s, off, k = kind, src = source) => {
-    if (blocked) return
+    if (blocked || k === 'installed') return
     const id = ++searchIdRef.current
     setLoading(true)
     setSearchError(null)
@@ -94,7 +96,7 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
       // Modrinth authors rarely tag snapshot builds, so retry once without the
       // version facet before showing "nothing". CurseForge relaxes inside the
       // backend now.
-      if (off === 0 && totalHits === 0 && searchVersion && src === 'modrinth' && !isPackKind && k !== 'datapack') {
+      if (off === 0 && totalHits === 0 && searchVersion && src === 'modrinth' && !isPackKind && k !== 'datapack' && k !== 'mod') {
         const retry = await api.searchContent({ source: src, kind: k, query: q, mcVersion: '', loader, sort: s, offset: 0 })
         if (id !== searchIdRef.current) return
         hits = retry.hits || []
@@ -141,7 +143,7 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
     setBusyId(hit.projectId)
     try {
       const space = await api.installModpack(source, hit.projectId, targetVersion || null)
-      notify(`"${space.name}" (Minecraft ${space.mcVersion}) is being set up — watch its card fill up`)
+      notify(`"${space.name}" (Minecraft ${space.mcVersion}) is being set up`)
       onSpaceCreated?.(space.id)
     } catch (e) {
       notify?.(String(e), 'error')
@@ -194,7 +196,7 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
     if (kind === 'datapack') { startDatapackInstall(hit); return }
     const supported = !targetVersion || !hit.gameVersions?.length || hit.gameVersions.includes(targetVersion)
     if (!supported) {
-      notify?.(`No support: ${hit.title} does not support Minecraft ${targetVersion}`, 'error')
+      notify?.(`${hit.title} has no version for Minecraft ${targetVersion}`, 'error')
       return
     }
     installContentItem(kind, hit)
@@ -215,6 +217,34 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
     }
   }
 
+  const updateAll = async () => {
+    setBusyId('__update')
+    try {
+      const { space, report, summary } = await api.checkMods(directSpaceId, true)
+      setDirectMods(space.mods || [])
+      const changed = report.updated.length + report.added.length + report.disabled.length || report.loaderVersion
+      notify?.(changed ? summary : 'All mods are up to date')
+      onDirectChange?.()
+    } catch (e) {
+      notify?.(String(e), 'error')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const removeInstalled = async (record) => {
+    setBusyId(record.projectId)
+    try {
+      const updated = await api.removeContent(directSpaceId, record.projectId)
+      setDirectMods(updated.mods || [])
+      onDirectChange?.()
+    } catch (e) {
+      notify?.(String(e), 'error')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   const uploadFiles = async () => {
     try {
       const picked = await openFileDialog({
@@ -227,7 +257,10 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
       setBusyId('__upload')
       const updated = await api.importContentFiles(directSpaceId, paths)
       setDirectMods(updated.mods || [])
-      notify(`Added ${paths.length} file${paths.length > 1 ? 's' : ''}`)
+      const { space, report, summary } = await api.checkMods(directSpaceId)
+      setDirectMods(space.mods || [])
+      const changed = report.updated.length + report.added.length + report.disabled.length
+      notify(`Added ${paths.length} file${paths.length > 1 ? 's' : ''}${changed ? `. ${summary}` : ''}`)
       onDirectChange?.()
     } catch (e) {
       notify?.(String(e), 'error')
@@ -281,17 +314,44 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
   return (
     <div className="mods-browser">
       <div className="content-tabs">
-        {KINDS.map((entry) => <button key={entry.id} className={`content-tab ${kind === entry.id ? 'active' : ''}`} onClick={() => setKind(entry.id)}><entry.icon size={17} /> {entry.label}</button>)}
-        <div className="segment">
+        {KINDS.filter((entry) => !entry.spaceOnly || directSpaceId).map((entry) => <button key={entry.id} className={`content-tab ${kind === entry.id ? 'active' : ''}`} onClick={() => setKind(entry.id)}><entry.icon size={17} /> {entry.label}</button>)}
+        {!isInstalled && <div className="segment">
           {SOURCES.map((entry) => <button key={entry.id} className={`segment-btn ${source === entry.id ? 'active' : ''}`} onClick={() => setSource(entry.id)}>{entry.label}</button>)}
-        </div>
+        </div>}
       </div>
 
-      {blocked ? (
+      {isInstalled ? (
+        <>
+          <div className="mods-toolbar installed-bar">
+            <span className="installed-count">{directMods.length} item{directMods.length === 1 ? '' : 's'}</span>
+            <button className="btn btn-secondary btn-small" onClick={uploadFiles} disabled={!!busyId}>
+              {busyId === '__upload' ? <span className="mini-spinner" /> : <IconPlus size={15} />} Add file…
+            </button>
+            <button className="btn btn-primary btn-small" onClick={updateAll} disabled={!!busyId || !directMods.length}>
+              {busyId === '__update' ? <span className="mini-spinner" /> : <IconRefresh size={15} />} Update all
+            </button>
+          </div>
+          <div className="mods-list">
+            {[...directMods].sort((a, b) => Number(!!b.disabled) - Number(!!a.disabled) || a.title.localeCompare(b.title)).map((m) => (
+              <div key={`${m.projectId}:${m.fileName}:${m.world || ''}`} className={`mod-row mod-row-slim ${m.disabled ? 'mod-row-off' : ''}`}>
+                {m.iconUrl ? <img className="mod-icon" src={m.iconUrl} alt="" loading="lazy" /> : <div className="mod-icon mod-icon-fallback"><IconCube size={18} /></div>}
+                <div className="mod-info">
+                  <span className="mod-title">{m.title}</span>
+                  <div className="mod-desc">{m.disabled ? `Turned off: ${m.disabled}` : m.versionNumber || m.fileName}</div>
+                </div>
+                <button className="icon-btn" disabled={!!busyId} onClick={() => removeInstalled(m)} title={`Remove ${m.title}`} aria-label={`Remove ${m.title}`}>
+                  {busyId === m.projectId ? <span className="mini-spinner" /> : <IconX size={16} />}
+                </button>
+              </div>
+            ))}
+            {directMods.length === 0 && <div className="mods-empty"><div>Nothing installed yet</div><div className="mods-empty-sub">Pick a tab above to find mods and packs.</div></div>}
+          </div>
+        </>
+      ) : blocked ? (
         <div className="mods-empty">
           <div className="mods-empty-icon"><IconCube size={34} /></div>
-          <div>This software choice cannot load mods.</div>
-          <div className="mods-empty-sub">Pick Fabric, Quilt, Forge, NeoForge, or OptiFine as appropriate, then come back to add content.</div>
+          <div>This loader can't run mods.</div>
+          <div className="mods-empty-sub">Pick Fabric, Quilt, Forge or NeoForge first.</div>
         </div>
       ) : (
         <>
@@ -310,13 +370,11 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
 
           {isPackKind && (
             <div className="mods-note">
-              {targetVersion
-                ? <>Every pack you install is built for <strong>Minecraft {targetVersion}</strong> — the newest pack build that supports it, never a silent "latest". Packs with no build for it say so plainly.</>
-                : <>Modpacks become their own new Space using each pack's own Minecraft version. Type one into “Pin MC” to force a specific version.</>}
+              {targetVersion ? `Installs the newest build for Minecraft ${targetVersion} as a new Space.` : 'Installs as a new Space, in the version the pack was made for.'}
             </div>
           )}
           {relaxed && results.length > 0 && (
-            <div className="mods-note">Nothing is tagged for Minecraft {targetVersion} yet — showing all versions. Rows marked unsupported can't be installed.</div>
+            <div className="mods-note">Nothing is marked for Minecraft {targetVersion}, so this shows all versions.</div>
           )}
           {searchError && !loading && (
             <div className="mods-error" role="alert">
@@ -349,7 +407,7 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
                     {hit.author && <span>by {hit.author}</span>}
                     {record?.versionNumber && <span className="installed-version">Installed {record.versionNumber}</span>}
                     {record?.world && <span className="installed-version">in world “{record.world}”</span>}
-                    {!supported && <span className="support-no">No support for {targetVersion}</span>}
+                    {!supported && <span className="support-no">Not for {targetVersion}</span>}
                   </div>
                 </div>
                 <div className="mod-actions">
@@ -379,7 +437,7 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
               </>
             )}
             {loading && results.length > 0 && <div className="mods-loading"><span className="mini-spinner" /> Searching…</div>}
-            {!loading && !searchError && results.length === 0 && <div className="mods-empty"><div className="mods-empty-icon"><IconSearch size={30} /></div><div>Nothing found{query ? ` for "${query}"` : ''}</div><div className="mods-empty-sub">Try another name, or enable All versions to inspect compatibility.</div></div>}
+            {!loading && !searchError && results.length === 0 && <div className="mods-empty"><div className="mods-empty-icon"><IconSearch size={30} /></div><div>Nothing found{query ? ` for "${query}"` : ''}</div><div className="mods-empty-sub">Try another name or loader.</div></div>}
           </div>
           {pager}
         </>
@@ -389,7 +447,7 @@ export default function ModsBrowser({ mcVersion, loader, spacesModList = [], onP
         <div className={`modal-backdrop ${pickClosing ? 'closing' : ''}`} onClick={closePick}>
           <div className={`confirm-card ${pickClosing ? 'closing' : ''}`} role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
             <div className="confirm-title">Where should “{datapackPick.hit.title}” go?</div>
-            <div className="confirm-text">Data packs live inside a world. Pick one — or keep it in this Space's library for later.</div>
+            <div className="confirm-text">Data packs live inside a world. Pick one, or keep it in this Space's library for later.</div>
             <div className="datapack-choices">
               <button className="btn btn-secondary" onClick={() => confirmDatapackWorld(null)}>Keep in library</button>
               {datapackPick.worlds.map((w) => (

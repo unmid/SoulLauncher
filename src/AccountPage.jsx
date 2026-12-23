@@ -138,7 +138,7 @@ function ProfileSection({ activeAccount, notify }) {
     setBusy(true)
     try {
       await api.uploadSkin(activeAccount.id, path, variant)
-      notify('Skin updated — looking sharp')
+      notify('Skin updated')
       await loadProfile()
     } catch (e) {
       notify(String(e), 'error')
@@ -185,7 +185,7 @@ function ProfileSection({ activeAccount, notify }) {
       <div className="mods-empty" style={{ marginTop: 22 }}>
         <div className="mods-empty-icon"><IconUser size={32} /></div>
         <div>Skins and capes need a Microsoft account</div>
-        <div className="mods-empty-sub">Offline accounts play without a custom skin — sign in with Microsoft to customize your look.</div>
+        <div className="mods-empty-sub">Offline accounts play without a custom skin. Sign in with Microsoft to change yours.</div>
       </div>
     )
   }
@@ -229,7 +229,7 @@ function ProfileSection({ activeAccount, notify }) {
                   {s.active && <span className="active-badge">Active</span>}
                 </div>
               ))}
-              {profile.skins.length === 0 && <div className="toggle-sub" style={{ padding: '8px 2px' }}>No skins on this profile yet — upload one above.</div>}
+              {profile.skins.length === 0 && <div className="toggle-sub" style={{ padding: '8px 2px' }}>No skins on this profile yet. Upload one above.</div>}
             </div>
           ) : (
             <div className="skin-list">
@@ -263,7 +263,7 @@ function ProfileSection({ activeAccount, notify }) {
                 ))}
               </div>
             ) : (
-              <div className="toggle-sub">No capes on this account — capes come from events and Mojang promotions.</div>
+              <div className="toggle-sub">No capes on this account. They come from events and Mojang promotions.</div>
             )
           ) : (
             <div className="cape-grid">
@@ -362,7 +362,7 @@ export default function AccountPage({ accounts, settings, activeAccount, refresh
       <div className="content-head">
         <div>
           <h1 className="page-title">Account</h1>
-          <p className="page-sub">Who's playing today? Switch any time — your skins and capes live here too.</p>
+          <p className="page-sub">Switch accounts and change your skin or cape.</p>
         </div>
       </div>
 
@@ -413,7 +413,7 @@ export default function AccountPage({ accounts, settings, activeAccount, refresh
       <div className="security-note">
         <IconInfo size={14} />
         <span>
-          The Microsoft window may say “OpenLauncher” — Soul is a fork of OpenLauncher and shares its official
+          The Microsoft window may say “OpenLauncher”. Soul is a fork of OpenLauncher and shares its official
           sign-in service. Your token is stored in Windows Credential Manager and never leaves this PC.
         </span>
       </div>
@@ -427,7 +427,7 @@ export default function AccountPage({ accounts, settings, activeAccount, refresh
               <div className="confirm-title">Offline account</div>
               <button className="icon-btn" onClick={closeOffline}><IconX size={17} /></button>
             </div>
-            <div className="confirm-text" style={{ textAlign: 'left' }}>Play without a Microsoft sign-in. No skins, capes or Realms — just a name.</div>
+            <div className="confirm-text" style={{ textAlign: 'left' }}>Play without a Microsoft sign-in. No skins, capes or Realms, just a name.</div>
             <div className="field" style={{ marginTop: 14, marginBottom: 0 }}>
               <input
                 className="input"

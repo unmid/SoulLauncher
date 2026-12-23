@@ -17,7 +17,7 @@ public final class HudKey {
                 "key.soulclient.hud",
                 InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_F6,
-                KeyMapping.Category.register(Identifier.fromNamespaceAndPath("soulclient", "main"))
+                KeyMapping.Category.register(Identifier.fromNamespaceAndPath("soulclient", "hud"))
         ));
     }
 }

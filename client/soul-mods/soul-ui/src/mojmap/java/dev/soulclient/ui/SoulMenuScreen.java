@@ -27,6 +27,14 @@ public class SoulMenuScreen extends Screen {
     private final List<SoulSkin.Skin> sidebar = new ArrayList<>();
     private final List<SoulSkin.Skin> content = new ArrayList<>();
     private int tab;
+    // which sidebar tab each content widget belongs to
+    private final java.util.Map<SoulSkin.Skin, Integer> tabOf = new java.util.HashMap<>();
+    private final java.util.Map<SoulSkin.Skin, String> moduleOf = new java.util.HashMap<>();
+    private int addingTab;
+    private boolean modular;
+    private SoulSkin.Skin hudMaster;
+    private SoulSkin.Skin colorSkin;
+    private SoulSkin.Skin boxSkin;
     private float indicatorY;
     private float openTime;
     private boolean hudOn;
@@ -59,6 +67,9 @@ public class SoulMenuScreen extends Screen {
         SoulSkin.Skin s = SoulSkin.build(label, sub, x, y, w, h, style, icon, SoulTheme.R_BUTTON,
                 order, onPress);
         addWidget(s.button());
+        if (bucket == content) {
+            tabOf.put(s, addingTab);
+        }
         bucket.add(s);
         return s;
     }
@@ -68,6 +79,8 @@ public class SoulMenuScreen extends Screen {
         Minecraft minecraft = Minecraft.getInstance();
         sidebar.clear();
         content.clear();
+        tabOf.clear();
+        moduleOf.clear();
         openTime = 0f;
         hudInstalled = SoulBridge.hudInstalled();
         hudOn = SoulBridge.hudEnabled();
@@ -89,6 +102,7 @@ public class SoulMenuScreen extends Screen {
                     winX + 12, tabY + i * 38, sideW - 24, 32, i * 0.4f, b -> setTab(index));
         }
         indicatorY = tabY;
+        addingTab = 0;
 
         accountTile = add(content, "Account", SoulMc.username(), SoulIcons.USER, SoulSkin.TILE,
                 contentX, winY + 74, contentW / 2 - 6, 62, 0.1f, b -> {
@@ -107,25 +121,61 @@ public class SoulMenuScreen extends Screen {
                 contentX + contentW / 2 + 6, winY + 146, contentW / 2 - 6, 36, 0.25f,
                 b -> minecraft.setScreen(new SoulKeybindScreen(this)));
 
-        add(content, "Soul HUD", hudInstalled ? "Toggle with F6" : "Not installed",
-                SoulIcons.EYES, SoulSkin.TILE,
-                contentX, winY + 74, contentW, 62, 0.1f, b -> {
+        // HUD pane: master switch, layout tools, then one card per module
+        addingTab = 1;
+        int hy = winY + 74;
+        modular = SoulBridge.hudModulesAvailable();
+        hudMaster = add(content, "Soul HUD", hudInstalled ? "F6 shows or hides everything" : "Not installed",
+                SoulIcons.EYES, SoulSkin.TILE, contentX, hy, contentW, 40, 0.1f, b -> {
                     SoulBridge.toggleHud();
                     hudOn = SoulBridge.hudEnabled();
                 });
-        readoutsTile = add(content, "Readouts", "", null, SoulSkin.SECONDARY,
-                contentX, winY + 146, contentW, 36, 0.2f, b -> {
-                    // Readouts live on the HUD — tapping the row toggles them.
-                    SoulBridge.toggleHud();
-                    hudOn = SoulBridge.hudEnabled();
-                });
+        if (modular) {
+            int gap = 6;
+            int bw = (contentW - gap * 2) / 3;
+            int by = hy + 48;
+            add(content, "Edit layout", null, SoulIcons.SLIDERS, SoulSkin.PRIMARY,
+                    contentX, by, bw, 24, 0.15f, b -> SoulBridge.openHudEditor());
+            colorSkin = add(content, "Color: " + SoulBridge.hudAccentName(), null, null, SoulSkin.SECONDARY,
+                    contentX + bw + gap, by, bw, 24, 0.18f, b -> {
+                        SoulBridge.cycleHudAccent();
+                        colorSkin.label("Color: " + SoulBridge.hudAccentName());
+                    });
+            boxSkin = add(content, "Boxes: " + (SoulBridge.hudBackground() ? "On" : "Off"), null, null,
+                    SoulSkin.SECONDARY, contentX + 2 * (bw + gap), by, contentW - 2 * (bw + gap), 24, 0.21f, b -> {
+                        SoulBridge.toggleHudBackground();
+                        boxSkin.label("Boxes: " + (SoulBridge.hudBackground() ? "On" : "Off"));
+                    });
+            String[][] mods = SoulBridge.hudModules();
+            int gridTop = by + 32;
+            int rows = Math.max(1, (mods.length + 1) / 2);
+            int avail = winY + winH - 14 - gridTop;
+            int rowH = Math.max(16, Math.min(24, avail / rows - 4));
+            int colW = (contentW - gap) / 2;
+            for (int i = 0; i < mods.length; i++) {
+                String id = mods[i][0];
+                int cx = contentX + (i % 2) * (colW + gap);
+                int cy = gridTop + (i / 2) * (rowH + 4);
+                SoulSkin.Skin card = add(content, mods[i][1], null, null, SoulSkin.SECONDARY,
+                        cx, cy, colW, rowH, 0.24f + i * 0.025f, b -> SoulBridge.toggleHudModule(id));
+                moduleOf.put(card, id);
+            }
+        } else {
+            readoutsTile = add(content, "Readouts", "", null, SoulSkin.SECONDARY,
+                    contentX, hy + 48, contentW, 36, 0.2f, b -> {
+                        SoulBridge.toggleHud();
+                        hudOn = SoulBridge.hudEnabled();
+                    });
+        }
 
+        addingTab = 2;
         add(content, "Open Mod Menu", "Browse and configure installed mods", SoulIcons.CUBE,
                 SoulSkin.PRIMARY, contentX, winY + 74, contentW, 40, 0.1f,
                 b -> SoulMc.openMods(this));
         add(content, "Bundled content", "Performance, visuals and quality-of-life mods ship with the client",
                 null, SoulSkin.SECONDARY, contentX, winY + 124, contentW, 40, 0.2f, b -> { });
 
+        addingTab = 3;
         add(content, "Video & audio", null, SoulIcons.GEAR, SoulSkin.SECONDARY,
                 contentX, winY + 74, contentW / 2 - 6, 40, 0.1f,
                 b -> minecraft.setScreen(new SoulSettingsScreen(this)));
@@ -141,24 +191,23 @@ public class SoulMenuScreen extends Screen {
         applyTab();
     }
 
+    /** Open on a given sidebar tab (0 dashboard, 1 HUD, 2 mods, 3 settings). */
+    public SoulMenuScreen tab(int index) {
+        this.tab = Math.max(0, Math.min(3, index));
+        return this;
+    }
+
     private void setTab(int index) {
         tab = index;
         applyTab();
     }
 
     private void applyTab() {
-        // Sidebar is always visible; content widgets are grouped by tab in the
-        // order they are added in init(): dashboard 0-3, HUD 4-5, mods 6-7,
-        // settings 8-10.
-        int[] firstIndex = {0, 4, 6, 8};
-        int[] lastIndex = {3, 5, 7, 10};
         for (SoulSkin.Skin s : sidebar) {
             s.button().visible = true;
         }
-        int from = firstIndex[tab];
-        int to = lastIndex[tab];
-        for (int i = 0; i < content.size(); i++) {
-            content.get(i).button().visible = i >= from && i <= to;
+        for (SoulSkin.Skin s : content) {
+            s.button().visible = tabOf.getOrDefault(s, -1) == tab;
         }
     }
 
@@ -269,18 +318,23 @@ public class SoulMenuScreen extends Screen {
             if (tab == 1 && s == readoutsTile && s.button().visible) {
                 drawReadouts(g, s);
             }
-            if (tab == 1 && s.label.equals("Soul HUD") && s.button().visible) {
-                drawSwitch(g, s);
+            if (tab == 1 && s.button().visible) {
+                if (s == hudMaster) {
+                    drawSwitch(g, s, hudOn && hudInstalled);
+                }
+                String moduleId = moduleOf.get(s);
+                if (moduleId != null) {
+                    drawSwitch(g, s, SoulBridge.hudModuleEnabled(moduleId));
+                }
             }
         }
     }
 
-    private void drawSwitch(GuiGraphicsExtractor g, SoulSkin.Skin s) {
-        int sw = 40;
-        int sh = 20;
+    private void drawSwitch(GuiGraphicsExtractor g, SoulSkin.Skin s, boolean on) {
+        int sh = Math.min(20, s.h - 8);
+        int sw = sh * 2;
         int sx = s.x + s.w - sw - 14;
         int sy = s.y + (s.h - sh) / 2;
-        boolean on = hudOn && hudInstalled;
         SoulPaint.pill(g, sx, sy, sw, sh, on ? SoulTheme.ACCENT : 0x33FFFFFF);
         if (!on) {
             SoulPaint.pillOutline(g, sx, sy, sw, sh, SoulTheme.LINE);

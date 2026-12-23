@@ -16,7 +16,7 @@ import java.util.function.DoubleFunction;
  * The value caption itself is painted by the owning row, so this widget only
  * draws the rail, the fill and the thumb.
  */
-public class SoulSlider extends SliderWidget {
+public class SoulSlider extends SoulSliderBase {
 
     private final String label;
     private final double min;
@@ -75,7 +75,7 @@ public class SoulSlider extends SliderWidget {
     }
 
     @Override
-    public void renderWidget(DrawContext g, int mouseX, int mouseY, float delta) {
+    protected void paint(DrawContext g, int mouseX, int mouseY, float delta) {
         int x = getX();
         int y = getY();
         int w = getWidth();

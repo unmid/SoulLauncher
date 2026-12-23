@@ -1,0 +1,8 @@
+{
+	"schemaVersion": 1,
+	"id": "soulclient-devtest",
+	"version": "1",
+	"name": "Soul Client test driver (never shipped)",
+	"environment": "client",
+	"entrypoints": { "client": ["dev.soulclient.devtest.Driver"] }
+}

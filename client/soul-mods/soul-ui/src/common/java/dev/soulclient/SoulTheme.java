@@ -5,7 +5,7 @@ public final class SoulTheme {
     private SoulTheme() {
     }
 
-    // Brand
+    // Brand. Minimal look: flat dark surfaces, thin hairlines, one accent.
     public static final int ACCENT = 0xFF5EEAD4;
     public static final int ACCENT_BRIGHT = 0xFF8FF7E6;
     public static final int ACCENT_DEEP = 0xFF2FB8A3;
@@ -21,14 +21,14 @@ public final class SoulTheme {
     public static final int OUTLINE = 0xD9070A0F;
 
     // Surfaces
-    public static final int SCRIM = 0x8C05070B;
-    public static final int WINDOW = 0xF20B0F16;
+    public static final int SCRIM = 0x9905070B;
+    public static final int WINDOW = 0xF50A0D12;
     public static final int WINDOW_SOFT = 0xE60E131B;
-    public static final int SIDEBAR = 0xF2070A10;
-    public static final int CARD = 0xF2161C26;
+    public static final int SIDEBAR = 0xF5080A0E;
+    public static final int CARD = 0xF2141820;
     public static final int CARD_HOVER = 0xFA1E2733;
     public static final int CARD_SUNKEN = 0xB30D1118;
-    public static final int BUTTON = 0xF2161C26;
+    public static final int BUTTON = 0xF2141820;
     public static final int BUTTON_HOVER = 0xFA202A38;
     public static final int GHOST = 0x8C11161E;
     public static final int GHOST_HOVER = 0xB3161C26;
@@ -36,17 +36,17 @@ public final class SoulTheme {
     // Lines + light
     public static final int LINE = 0x1FFFFFFF;
     public static final int LINE_SOFT = 0x12FFFFFF;
-    public static final int LINE_STRONG = 0x3DFFFFFF;
-    public static final int GLOSS = 0x26FFFFFF;
+    public static final int LINE_STRONG = 0x24FFFFFF;
+    public static final int GLOSS = 0x0CFFFFFF;
     public static final int SHADOW = 0x66000000;
     public static final int SHADOW_SOFT = 0x38000000;
 
     // Radii (pixel grid)
     public static final int R_CHIP = 3;
-    public static final int R_BUTTON = 6;
-    public static final int R_CARD = 8;
-    public static final int R_PANEL = 10;
-    public static final int R_WINDOW = 12;
+    public static final int R_BUTTON = 4;
+    public static final int R_CARD = 5;
+    public static final int R_PANEL = 6;
+    public static final int R_WINDOW = 7;
 
     // Motion (per second)
     public static final float HOVER_SPEED = 14f;

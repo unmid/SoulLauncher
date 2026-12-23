@@ -57,17 +57,6 @@ function readCache() {
   } catch { return [] }
 }
 
-// Static wallpaper backdrop only — the remote iframe is gone, so a dead
-// GitHub page can never show a 404 inside the app.
-function ServersBackdrop() {
-  return (
-    <div className="servers-bg" aria-hidden="true">
-      <div className="servers-bg-fallback" style={{ backgroundImage: 'url(./wallpapers/soul-client.jpg)' }} />
-      <div className="servers-bg-scrim" />
-    </div>
-  )
-}
-
 export default function ServersPage({ notify, play, selectedSpace, navigate }) {
   const [servers, setServers] = useState(null) // null = loading
   const [pings, setPings] = useState({})
@@ -212,16 +201,16 @@ export default function ServersPage({ notify, play, selectedSpace, navigate }) {
     }
     if (ok) {
       setCopied(pingKey(s))
-      notify(`Copied "${address}" — paste it in Minecraft: Multiplayer → Add Server`)
+      notify(`Copied "${address}". Paste it in Minecraft: Multiplayer → Add Server`)
       setTimeout(() => setCopied((c) => (c === pingKey(s) ? null : c)), 2200)
     } else {
-      notify(`Couldn't copy automatically — the address is: ${address}`, 'error')
+      notify(`Couldn't copy it. The address is: ${address}`, 'error')
     }
   }
 
   const joinServer = (s) => {
     if (!selectedSpace) {
-      notify('Create or pick a Space first — then Join sends you straight in', 'error')
+      notify('Create or pick a Space first', 'error')
       navigate?.('library')
       return
     }
@@ -231,7 +220,6 @@ export default function ServersPage({ notify, play, selectedSpace, navigate }) {
 
   return (
     <div className="page-full">
-      <ServersBackdrop />
       <div className="page-inner servers-content">
         <div className="content-head">
           <div>
@@ -278,14 +266,14 @@ export default function ServersPage({ notify, play, selectedSpace, navigate }) {
         {servers !== null && usingFallback && servers.length > 0 && (
           <div className="offline-note">
             <IconSignal size={14} />
-            The online list is unreachable — showing popular servers instead. They still ping live.
+            The online list is unreachable, so these are popular servers.
           </div>
         )}
 
         {servers !== null && !usingFallback && offline && servers.length > 0 && (
           <div className="offline-note">
             <IconSignal size={14} />
-            You're offline — showing your saved servers. Copying addresses still works; live pings are paused.
+            You're offline. These are your saved servers.
           </div>
         )}
 
@@ -293,7 +281,7 @@ export default function ServersPage({ notify, play, selectedSpace, navigate }) {
           <div className="mods-empty">
             <div className="mods-empty-icon"><IconServer size={32} /></div>
             <div>{offline ? "You're offline and there's no saved server list yet" : 'No servers right now'}</div>
-            <div className="mods-empty-sub">{offline ? 'Connect to the internet once — the list is then saved on this PC for offline use.' : 'The list lives online — check your connection and hit Refresh.'}</div>
+            <div className="mods-empty-sub">{offline ? 'Connect to the internet once and the list is then saved on this PC for offline use.' : 'The list is online. Check your connection and hit Refresh.'}</div>
           </div>
         )}
 
@@ -363,7 +351,7 @@ export default function ServersPage({ notify, play, selectedSpace, navigate }) {
                     <button
                       className={`btn ${copied === pingKey(s) ? 'btn-primary' : 'btn-secondary'} copy-btn`}
                       onClick={() => copyAddress(s)}
-                      title="Copy the address — paste it in Minecraft: Multiplayer → Add Server"
+                      title="Copy the address, then paste it in Minecraft: Multiplayer → Add Server"
                     >
                       {copied === pingKey(s) ? <><IconCheck size={14} /> Copied</> : <><IconCopy size={14} /> Copy</>}
                     </button>

@@ -1,13 +1,13 @@
 import { Component, useEffect, useRef, useState } from 'react'
 import { api, openFileDialog } from './api.js'
 import {
-  IconRocket, IconPlay, IconCheck, IconPlus,
+  IconRocket, IconPlay, IconCheck, IconPlus, IconDownload,
   SpaceIcon, LOADER_META, LoaderMark,
 } from './icons.jsx'
 import { stageText } from './App.jsx'
 
 const WALLPAPERS = ['./wallpapers/w1.png', './wallpapers/w2.png', './wallpapers/w3.png', './wallpapers/w4.png']
-const BUSY_STAGES = ['loader', 'version', 'files', 'java', 'launching']
+const BUSY_STAGES = ['mods', 'loader', 'version', 'files', 'java', 'launching']
 
 function HomeBackground({ enabled }) {
   const [index, setIndex] = useState(0)
@@ -22,8 +22,7 @@ function HomeBackground({ enabled }) {
       {WALLPAPERS.map((src, i) => (
         <div key={src} className={`home-bg-img ${i === index ? 'show' : ''}`} style={{ backgroundImage: `url(${src})` }} />
       ))}
-      <div className="home-bg-scrim" />
-    </div>
+          </div>
   )
 }
 
@@ -119,6 +118,71 @@ class PickerBoundary extends Component {
   }
 }
 
+/* One-click Soul Client: picks the newest build, creates the Space, selects it. */
+function SoulClientCard({ spaces, onInstalled, notify }) {
+  const [builds, setBuilds] = useState([])
+  const [pick, setPick] = useState(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let alive = true
+    Promise.all([api.listSoulClients(), api.hasVulkan().catch(() => true)])
+      .then(([list, vulkan]) => {
+        if (!alive) return
+        // Minecraft 26 and up is moving to Vulkan.
+        const usable = (list || []).filter((v) => vulkan || Number(v.mcVersion.split('.')[0]) < 26)
+        const sorted = usable.sort((a, b) => Number(!!b.featured) - Number(!!a.featured) || cmpVersion(b.mcVersion, a.mcVersion))
+        setBuilds(sorted)
+        setPick((cur) => cur || sorted[0]?.id || null)
+      })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
+  const first = builds[0]
+  // Once the main client is installed there's nothing left to offer.
+  if (!first || spaces.some((s) => isSoulSpace(s) && s.mcVersion === first.mcVersion)) return null
+  const chosen = builds.find((b) => b.id === pick) || first
+  const install = async () => {
+    if (!pick || busy) return
+    setBusy(true)
+    try {
+      const space = await api.installSoulClient(pick)
+      notify('Setting up Soul Client')
+      onInstalled(space.id)
+    } catch (e) {
+      notify(String(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="soul-card">
+      <span className="soul-card-logo"><SpaceIcon name="soul" size={40} /></span>
+      <span className="soul-card-text">
+        <span className="soul-card-title">Soul Client</span>
+        <span className="soul-card-sub">{chosen.notes}</span>
+      </span>
+      <select className="soul-card-select" value={pick || ''} onChange={(e) => setPick(e.target.value)} disabled={busy} aria-label="Minecraft version">
+        {builds.map((b) => <option key={b.id} value={b.id}>Minecraft {b.mcVersion}</option>)}
+      </select>
+      <button className="btn btn-primary" onClick={install} disabled={busy || !pick}>
+        {busy ? <span className="mini-spinner" /> : <><IconDownload size={16} /> Download</>}
+      </button>
+    </section>
+  )
+}
+
+function cmpVersion(a, b) {
+  const pa = String(a).split('.').map((x) => parseInt(x, 10) || 0)
+  const pb = String(b).split('.').map((x) => parseInt(x, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0)
+    if (d !== 0) return d
+  }
+  return 0
+}
+
+const isSoulSpace = (s) => s.icon === 'soul' || (s.mods || []).some((m) => String(m.projectId || '').startsWith('soul:'))
+
 export default function HomePage({ settings, spaces, selectedSpace, selectSpace, play, progress, openWizard, refreshSpaces, notify }) {
   const [packBusy, setPackBusy] = useState(false)
   const importModpack = async () => {
@@ -127,7 +191,7 @@ export default function HomePage({ settings, spaces, selectedSpace, selectSpace,
       if (!path) return
       setPackBusy(true)
       const space = await api.importModpackFile(path)
-      notify(`"${space.name}" is being set up — watch its card fill up`)
+      notify(`"${space.name}" is being set up`)
       refreshSpaces()
     } catch (e) { notify(String(e), 'error') }
     finally { setPackBusy(false) }
@@ -154,7 +218,7 @@ export default function HomePage({ settings, spaces, selectedSpace, selectSpace,
             <div className="hero-empty">
               <div className="hero-empty-icon"><IconRocket size={30} /></div>
               <h2>Set up your first Space</h2>
-              <p>Pick a version, choose Soul Client or a loader, press Play. About a minute.</p>
+              <p>A Space is one Minecraft setup with its own version, mods and worlds.</p>
               <div className="btn-row">
                 <button className="btn btn-primary btn-big" onClick={() => openWizard('new')}><IconRocket size={17} /> New Space</button>
               </div>
@@ -164,6 +228,8 @@ export default function HomePage({ settings, spaces, selectedSpace, selectSpace,
             </div>
           </section>
         ) : null}
+
+        <SoulClientCard spaces={spaces} notify={notify} onInstalled={(id) => { refreshSpaces(); safeSelect(id) }} />
 
         <div className="home-dock">
           {spaces.length > 0 ? (
@@ -178,7 +244,7 @@ export default function HomePage({ settings, spaces, selectedSpace, selectSpace,
                     <span className="hero-progress-row"><span>{stageText(heroProgress)}</span>{pct != null && <span className="hero-progress-pct">{pct}%</span>}</span>
                     <span className="hero-progress-bar"><span className="hero-progress-fill" style={started ? { width: '100%' } : (pct != null ? { width: pct + '%' } : undefined)} data-ind={started || pct != null ? '0' : '1'} /></span>
                   </span>
-                ) : (<><IconPlay size={20} /><span>PLAY</span></>)}
+                ) : (<><IconPlay size={20} /><span>Play</span></>)}
               </button>
             </>
           ) : (

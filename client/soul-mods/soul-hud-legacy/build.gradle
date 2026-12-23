@@ -1,0 +1,42 @@
+// Soul HUD for Minecraft 1.8.9 on Legacy Fabric.
+// Shares the whole HUD core (modules, layout editor, config) with the modern
+// soul-hud; only the Minecraft adapter in src/main/java is 1.8.9-specific.
+plugins {
+    id "net.fabricmc.fabric-loom-remap" version "${loom_version}"
+    id "legacy-looming" version "${loom_version}"
+}
+
+version = project.mod_version
+group = project.maven_group
+base { archivesName = project.archives_base_name }
+
+sourceSets {
+    main {
+        java { srcDirs = ['src/main/java', '../soul-hud/src/common/java'] }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings(legacy.yarn(project.minecraft_version, project.yarn_build))
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.legacyfabric.legacy-fabric-api:legacy-fabric-api:${project.fabric_version}"
+}
+
+processResources {
+    inputs.property "version", project.version
+    filesMatching("fabric.mod.json") { expand "version": inputs.properties.version }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.encoding = "UTF-8"
+    it.options.release = 8
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+jar { archiveClassifier = '1.8.9' }
+tasks.named('remapJar') { archiveClassifier = '1.8.9' }

@@ -130,6 +130,8 @@ const LOADER_LOGO = {
   soul: './icons/loader/Soul.png',
   vanilla: './icons/space/crafting-table.png',
   fabric: './icons/loader/fabric.png',
+  legacyfabric: './icons/loader/fabric.png',
+  ornithe: './icons/loader/fabric.png',
   quilt: './icons/loader/quilt.png',
   forge: './icons/loader/forge.png',
   neoforge: './icons/loader/neoforge.png',
@@ -138,17 +140,19 @@ const LOADER_LOGO = {
 }
 
 const LOADER_LABELS = {
-  soul: 'Soul Client', vanilla: 'Vanilla', fabric: 'Fabric', quilt: 'Quilt',
+  soul: 'Soul Client', vanilla: 'Vanilla', fabric: 'Fabric', legacyfabric: 'Legacy Fabric', ornithe: 'Ornithe', quilt: 'Quilt',
   forge: 'Forge', neoforge: 'NeoForge', optifine: 'OptiFine', oneclient: 'OneClient',
 }
 
 /* Brand hue per loader — used to color-code tags, wizard cards and Space
    cards so software is recognizable at a glance. */
 export const LOADER_COLORS = {
-  soul: '#5eead4',
+  soul: '#e6e6e6',
   vanilla: '#AFBACD',
   fabric: '#E3B341',
-  quilt: '#A78BFA',
+  legacyfabric: '#C99A2E',
+  ornithe: '#8FB8A8',
+  quilt: '#B89AC0',
   forge: '#8FA8C6',
   neoforge: '#F08A2D',
   optifine: '#7DD3FC',
@@ -172,9 +176,11 @@ export const LoaderMark = Object.fromEntries(
 )
 
 export const LOADER_META = {
-  soul: { label: 'Soul Client', desc: 'Tuned FPS build — 20+ performance mods' },
+  soul: { label: 'Soul Client', desc: '1.8.9 PvP client, or 1.20 and 1.21 packs' },
   vanilla: { label: 'Vanilla', desc: 'Pure Minecraft, zero extras' },
   fabric: { label: 'Fabric', desc: 'Lightweight modding, fast updates' },
+  legacyfabric: { label: 'Legacy Fabric', desc: 'Fabric for 1.13.2 and older' },
+  ornithe: { label: 'Ornithe', desc: 'Fabric for old versions, has the 1.8.9 FPS mods' },
   quilt: { label: 'Quilt', desc: 'The open fork of Fabric' },
   forge: { label: 'Forge', desc: 'The classic modding API' },
   neoforge: { label: 'NeoForge', desc: 'Community-driven Forge fork' },
@@ -232,7 +238,7 @@ export function SpaceIcon({ name, size = 30 }) {
     style={{ width: size, height: size, objectFit: 'contain', aspectRatio: '1/1' }} />
 }
 
-export const SPACE_COLORS = ['#5eead4', '#38bdf8', '#fbbf24', '#fb7185', '#34d399', '#a78bfa', '#f87171', '#2dd4bf']
+export const SPACE_COLORS = ['#e6e6e6', '#7fb2e5', '#7cc49a', '#e0b25c', '#e07a6a', '#6fb7b0', '#c98f6b', '#8a8f98']
 
 export const McSun = IconSun
 export const McMoon = IconMoon

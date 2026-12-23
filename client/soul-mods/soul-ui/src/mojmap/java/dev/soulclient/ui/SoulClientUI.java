@@ -20,6 +20,7 @@ public class SoulClientUI implements ClientModInitializer {
         ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) -> {
             if (screen instanceof TitleScreen) {
                 client.setScreen(new SoulTitleScreen());
+                openDebugScreen();
             } else if (screen.getClass() == PauseScreen.class) {
                 client.setScreen(new SoulPauseScreen());
             } else if (screen instanceof JoinMultiplayerScreen) {
@@ -35,5 +36,26 @@ public class SoulClientUI implements ClientModInitializer {
                 minecraft.setScreen(new SoulMenuScreen(null));
             }
         });
+    }
+
+    private static boolean debugShown;
+
+    /**
+     * Developer aid only: {@code -Dsoulclient.debugScreen=menu|hud|hudtab}
+     * opens that screen once on the first title screen, for screenshots and
+     * UI work. Normal launches never set the property.
+     */
+    private static void openDebugScreen() {
+        String which = System.getProperty("soulclient.debugScreen");
+        if (which == null || debugShown) {
+            return;
+        }
+        debugShown = true;
+        switch (which) {
+            case "menu" -> net.minecraft.client.Minecraft.getInstance().setScreen(new SoulMenuScreen(new SoulTitleScreen()));
+            case "hudtab" -> net.minecraft.client.Minecraft.getInstance().setScreen(new SoulMenuScreen(new SoulTitleScreen()).tab(1));
+            case "hud" -> dev.soulclient.SoulBridge.openHudEditor();
+            default -> { }
+        }
     }
 }

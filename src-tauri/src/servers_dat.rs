@@ -1,7 +1,7 @@
-//! Real Minecraft persistence layer: `servers.dat` (gzipped NBT) + `options.txt`.
+//! Real Minecraft persistence layer: `servers.dat` (NBT) + `options.txt`.
 //!
 //! This is NOT a mock. It implements the actual on-disk formats Minecraft reads:
-//!   * `servers.dat` = gzip(NBT) with root TAG_Compound { TAG_List("servers") of TAG_Compound { "name", "ip", ... } }
+//!   * `servers.dat` = uncompressed NBT with root TAG_Compound { TAG_List("servers") of TAG_Compound { "name", "ip", ... } }
 //!   * `options.txt` = plain `key:value` lines (e.g. `fov:70.0`, `graphics:1`)
 //!
 //! Category sharing links every member Space's files to
@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
@@ -259,7 +259,7 @@ fn write_payload(out: &mut Vec<u8>, tag: &NbtTag) {
 }
 
 fn decode_root(raw: &[u8]) -> Result<HashMap<String, NbtTag>, String> {
-    // servers.dat may be gzip-wrapped or raw NBT (old / external tools).
+    // Launcher versions up to 1.0.1 gzipped this file.
     let decompressed: Vec<u8> = if raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
         let mut d = flate2::read::GzDecoder::new(raw);
         let mut out = Vec::new();
@@ -281,14 +281,13 @@ fn decode_root(raw: &[u8]) -> Result<HashMap<String, NbtTag>, String> {
 }
 
 fn encode_root(root: &HashMap<String, NbtTag>) -> Vec<u8> {
+    // Plain NBT. Unlike level.dat, Minecraft reads this file uncompressed and
+    // answers a gzipped one with "Couldn't load server list".
     let mut raw = Vec::with_capacity(2048);
     raw.push(10);
     raw.extend_from_slice(&0u16.to_be_bytes()); // empty root name
     write_payload(&mut raw, &NbtTag::Compound(root.clone()));
-    // gzip it — that is what vanilla Minecraft writes
-    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    enc.write_all(&raw).expect("gzip");
-    enc.finish().expect("gzip finish")
+    raw
 }
 
 // ---------------------------------------------------------------------------
@@ -297,6 +296,17 @@ fn encode_root(root: &HashMap<String, NbtTag>) -> Vec<u8> {
 
 fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
+}
+
+/// Rewrite a gzipped or empty server list the way Minecraft can read it.
+pub fn repair(path: &Path) -> Result<(), String> {
+    let Ok(raw) = std::fs::read(path) else { return Ok(()) };
+    if raw.starts_with(&[0x1f, 0x8b]) || raw.is_empty() {
+        let root = if raw.is_empty() { HashMap::new() } else { decode_root(&raw)? };
+        // Written in place: the file may be a link shared by a category.
+        std::fs::write(path, encode_root(&root)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub fn read_servers_dat(path: &Path) -> Result<Vec<CategoryServer>, String> {
@@ -565,9 +575,17 @@ mod tests {
         let back = read_servers_dat(&p).unwrap();
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].ip, "mc.hypixel.net");
-        // vanilla-compat: file starts with gzip magic
-        let raw = std::fs::read(&p).unwrap();
-        assert_eq!(&raw[0..2], &[0x1f, 0x8b]);
+        // Minecraft reads and writes this file uncompressed: a compound with an empty name.
+        let plain = std::fs::read(&p).unwrap();
+        assert_eq!(&plain[0..3], &[10, 0, 0]);
+        // Lists gzipped by older launcher versions are repaired.
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&plain).unwrap();
+        std::fs::write(&p, gz.finish().unwrap()).unwrap();
+        repair(&p).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap()[0], 10);
+        assert_eq!(read_servers_dat(&p).unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

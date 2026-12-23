@@ -15,19 +15,31 @@ pub struct DownloadTask {
 }
 
 pub fn file_ok(path: &PathBuf, sha1: &Option<String>) -> bool {
-    if !path.exists() {
+    file_ok_sized(path, sha1, 0)
+}
+
+/// Like `file_ok`; without a hash, a known size still catches truncated files.
+pub fn file_ok_sized(path: &PathBuf, sha1: &Option<String>, size: u64) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() || (sha1.is_none() && size > 0 && meta.len() != size) {
         return false;
     }
     match sha1 {
         None => true,
-        Some(expected) => match std::fs::read(path) {
-            Ok(bytes) => {
-                let mut h = Sha1::new();
-                h.update(&bytes);
-                hex(&h.finalize()) == expected.to_lowercase()
+        Some(expected) => {
+            use std::io::Read;
+            let Ok(mut f) = std::fs::File::open(path) else { return false };
+            let mut h = Sha1::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                match f.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => h.update(&buf[..n]),
+                    Err(_) => return false,
+                }
             }
-            Err(_) => false,
-        },
+            hex(&h.finalize()) == expected.to_lowercase()
+        }
     }
 }
 
@@ -43,10 +55,36 @@ pub async fn download_all(
     jobs: usize,
     progress: Arc<dyn Fn(u64, u64) + Send + Sync>,
 ) -> Result<(), String> {
+    // One task per destination: the asset index maps many names onto the
+    // same hash, and two workers writing one file raced each other into
+    // spurious "failed to download" errors.
+    let mut seen = std::collections::HashSet::new();
     let tasks: Vec<DownloadTask> = tasks
         .into_iter()
-        .filter(|t| !file_ok(&t.dest, &t.sha1))
+        .filter(|t| seen.insert(t.dest.to_string_lossy().to_lowercase()))
         .collect();
+    // Verifying thousands of files is disk + CPU work: keep it (in parallel)
+    // off the async runtime's threads.
+    let tasks: Vec<DownloadTask> = tokio::task::spawn_blocking(move || {
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
+        let chunk = tasks.len().div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = tasks
+                .chunks(chunk)
+                .map(|part| {
+                    scope.spawn(move || {
+                        part.iter()
+                            .filter(|t| !file_ok_sized(&t.dest, &t.sha1, t.size))
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
 
     let total: u64 = tasks.iter().map(|t| if t.size > 0 { t.size } else { 256 * 1024 }).sum();
     let done = Arc::new(AtomicU64::new(0));
@@ -112,12 +150,17 @@ async fn download_one(
 ) -> Result<(), String> {
     let mut last_err = String::new();
     for attempt in 1..=retries {
-        match try_download(http, task, total, done, progress).await {
+        let mut counted = 0u64;
+        match try_download(http, task, total, done, progress, &mut counted).await {
             Ok(()) => return Ok(()),
             Err(e) => {
+                // Bytes of a failed attempt get downloaded again; take them
+                // back out so the bar can't run past 100% and stall there.
+                done.fetch_sub(counted, Ordering::Relaxed);
                 last_err = format!("{e} (attempt {attempt}/{retries})");
-                let _ = std::fs::remove_file(&task.dest);
-                let _ = std::fs::remove_file(task.dest.with_extension("part"));
+                let mut part = task.dest.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+                part.push(".part");
+                let _ = std::fs::remove_file(task.dest.with_file_name(part));
                 tokio::time::sleep(std::time::Duration::from_millis(400 * attempt as u64)).await;
             }
         }
@@ -131,6 +174,7 @@ async fn try_download(
     total: u64,
     done: &Arc<AtomicU64>,
     progress: &Arc<dyn Fn(u64, u64) + Send + Sync>,
+    counted: &mut u64,
 ) -> Result<(), String> {
     if let Some(parent) = task.dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -144,8 +188,14 @@ async fn try_download(
         .error_for_status()
         .map_err(|e| e.to_string())?;
 
-    let tmp = task.dest.with_extension("part");
-    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    // Append ".part" instead of replacing the extension: "foo.jar" and
+    // "foo.pom" (or two hashes) must never share a temp file.
+    let tmp = {
+        let mut name = task.dest.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(".part");
+        task.dest.with_file_name(name)
+    };
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(|e| e.to_string())?);
     let mut hasher = task.sha1.as_ref().map(|_| Sha1::new());
     let mut stream = resp.bytes_stream();
 
@@ -164,10 +214,18 @@ async fn try_download(
         if let Some(h) = hasher.as_mut() {
             h.update(&chunk);
         }
+        *counted += chunk.len() as u64;
         let n = done.fetch_add(chunk.len() as u64, Ordering::Relaxed) + chunk.len() as u64;
         progress(n.min(total), total);
     }
+    {
+        use std::io::Write;
+        file.flush().map_err(|e| e.to_string())?;
+    }
     drop(file);
+    if task.size > 0 && *counted != task.size && task.sha1.is_none() {
+        return Err(format!("incomplete download for {} ({} of {} bytes)", task.url, counted, task.size));
+    }
 
     if let (Some(h), Some(expected)) = (hasher, &task.sha1) {
         let got = hex(&h.finalize());
