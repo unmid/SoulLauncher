@@ -1,4 +1,4 @@
-"""Builds the Soul Client 1.8.9 pack (Ornithe) and lists it in client/versions.json.
+"""Builds the Soul Client 1.8.9 pack (Ornithe) and lists it in client/packs.json.
 
   1. gradle --project-dir client/soul-mods/soul-client-189 build
   2. python client/soul-client/build-soul-189.py
@@ -76,7 +76,7 @@ def main():
         z.writestr("overrides/config/argentum-extras.json", json.dumps(ARGENTUM_EXTRAS, indent=1))
         z.write(jar, "overrides/mods/" + jar.name)
 
-    path = CLIENT / "versions.json"
+    path = CLIENT / "packs.json"
     versions = [v for v in json.loads(path.read_text("utf-8-sig"))["versions"] if v["id"] != "1.8.9"]
     versions.insert(0, {
         "id": "1.8.9", "name": "Soul Client 1.8.9", "mcVersion": "1.8.9", "loader": "ornithe", "loaderVersion": LOADER,

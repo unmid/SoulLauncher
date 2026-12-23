@@ -43,7 +43,7 @@ Soul Launcher is a fork of [OpenLauncher](https://github.com/openlauncherteam/op
 
 It runs on [Ornithe](https://ornithemc.net), a Fabric toolchain for old versions. The earlier Fabric packs for 1.20.1 and 1.21.x are still in the version menu.
 
-[`client/versions.json`](client/versions.json) is the list the launcher reads; each entry points at an `.mrpack` in `client/version-<id>/`. Rebuild them with `client/soul-client/build-soul-189.py` (1.8.9) and `build-soul-client.ps1` (the others).
+[`client/packs.json`](client/packs.json) is the list the launcher reads (`versions.json` and the `.zip` packs next to it are for launchers up to 1.0.1, keep them); each entry points at an `.mrpack` in `client/version-<id>/`. Rebuild them with `client/soul-client/build-soul-189.py` (1.8.9) and `build-soul-client.ps1` (the others).
 
 ## Mod checks
 

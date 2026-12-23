@@ -3,7 +3,7 @@
 #   * client/soul-client/Soul-Client-<mc>.mrpack       -> manual import (Library -> Import)
 #   * client/version-<mc>/soul-client-<mc>.mrpack      -> what the launcher's Soul Client card
 #                                                         installs (also bundled into setup.exe)
-#   * client/versions.json                             -> the list the launcher reads
+#   * client/packs.json                             -> the list the launcher reads
 #
 # Public mods are pinned to the exact files OneClient resolved for each
 # Minecraft version (same builds, same hashes). Curated mods OneClient no
@@ -260,7 +260,7 @@ foreach ($mc in $McVersions) {
 
   $versionDir = Join-Path $Repo ("version-$mc")
   New-Item -ItemType Directory -Force -Path $versionDir | Out-Null
-  Get-ChildItem $versionDir -Filter 'soul-client-*' | Remove-Item -Force
+  Get-ChildItem $versionDir -Filter 'soul-client-*.mrpack' | Remove-Item -Force
   $packName = "soul-client-$slug.mrpack"
   Copy-Item $mrOut (Join-Path $versionDir $packName) -Force
   Write-Host "  -> client/version-$mc/$packName"
@@ -275,8 +275,8 @@ foreach ($mc in $McVersions) {
 }
 
 # 1.8.9 is built by build-soul-189.py; keep its entry, first in the list.
-$Pvp = @((Get-Content (Join-Path $Repo 'versions.json') -Raw -Encoding UTF8 | ConvertFrom-Json).versions | Where-Object { $_.id -eq '1.8.9' })
-Write-JsonFile (Join-Path $Repo 'versions.json') ([ordered]@{ versions = @($Pvp) + $Versions }) 4
-Write-Host 'Wrote client/versions.json'
+$Pvp = @((Get-Content (Join-Path $Repo 'packs.json') -Raw -Encoding UTF8 | ConvertFrom-Json).versions | Where-Object { $_.id -eq '1.8.9' })
+Write-JsonFile (Join-Path $Repo 'packs.json') ([ordered]@{ versions = @($Pvp) + $Versions }) 4
+Write-Host 'Wrote client/packs.json'
 Remove-Item $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host 'Done.'

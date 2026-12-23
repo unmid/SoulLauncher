@@ -28,7 +28,8 @@ const ALLOWED_BUNDLE_DIRS: [&str; 5] = ["mods/", "config/", "resourcepacks/", "s
 const ALLOWED_ROOT_FILES: [&str; 2] = ["options.txt", "servers.dat"];
 
 // ---------------------------------------------------------------------------
-// versions index (client/versions.json in the repo)
+// versions index (client/packs.json in the repo). Launchers up to 1.0.1 read
+// client/versions.json instead; they can't install Ornithe or .mrpack entries.
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +58,7 @@ pub struct SoulClientVersion {
 
 /// Client builds compiled into the binary, so the Soul Client card works
 /// offline and keeps working before a new list is pushed to the live repo.
-const BUNDLED_VERSIONS: &str = include_str!("../../client/versions.json");
+const BUNDLED_VERSIONS: &str = include_str!("../../client/packs.json");
 
 /// Strict per-entry parse: one bad entry must never kill the whole list.
 fn parse_versions(raw: &str) -> Vec<SoulClientVersion> {
@@ -90,13 +91,13 @@ fn merge_versions(list: &mut Vec<SoulClientVersion>, extra: Vec<SoulClientVersio
 }
 
 pub async fn fetch_versions(http: &reqwest::Client, root: &PathBuf) -> Result<Vec<SoulClientVersion>, String> {
-    // 1. built-in list, 2. a local `client/versions.json` dropped into the
+    // 1. built-in list, 2. a local `client/packs.json` dropped into the
     // data folder (offline / self-hosted builds), 3. the live repo list.
     let mut list = parse_versions(BUNDLED_VERSIONS);
-    if let Ok(raw) = std::fs::read_to_string(root.join("client").join("versions.json")) {
+    if let Ok(raw) = std::fs::read_to_string(root.join("client").join("packs.json")) {
         merge_versions(&mut list, parse_versions(&raw));
     }
-    if let Some(raw) = crate::remote::fetch_updater_file(http, root, "client/versions.json").await {
+    if let Some(raw) = crate::remote::fetch_updater_file(http, root, "client/packs.json").await {
         merge_versions(&mut list, parse_versions(&raw));
     }
     if list.is_empty() {
