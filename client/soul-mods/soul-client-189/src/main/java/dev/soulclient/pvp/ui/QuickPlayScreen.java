@@ -1,5 +1,6 @@
 package dev.soulclient.pvp.ui;
 
+import dev.soulclient.pvp.Mc;
 import dev.soulclient.pvp.hypixel.Hypixel;
 import net.minecraft.client.gui.screen.Screen;
 
@@ -22,7 +23,7 @@ public final class QuickPlayScreen extends SoulScreen {
 	@Override
 	protected void layout() {
 		float x = left();
-		float top = h / 2 - 78;
+		float top = h / 2 - 90;
 		for (String[] game : Hypixel.GAMES) {
 			float y = top + 26;
 			for (int i = 1; i < game.length; i += 2) {
@@ -32,23 +33,26 @@ public final class QuickPlayScreen extends SoulScreen {
 			}
 			x += COL + GAP;
 		}
-		float bw = 96;
-		float y = top + 156;
-		add(new Btn("Lobby", null, w / 2 - bw - 4, y, bw, 20, () -> go("/lobby")));
-		add(new Btn("Rejoin", null, w / 2 + 4, y, bw, 20, () -> go("/rejoin")));
+		Object[] more = {"Play Again", Hypixel.lastPlay(), "Lobby", "/lobby", "Rejoin", "/rejoin", "Tip All", "/tip all", "Party Warp", "/party warp", "Party List", "/party list"};
+		int n = more.length / 2;
+		float bw = (Hypixel.GAMES.length * (COL + GAP) - GAP - (n - 1) * 6) / n;
+		x = left();
+		for (int i = 0; i < more.length; i += 2) {
+			String command = (String) more[i + 1];
+			add(new Btn((String) more[i], null, x, top + 178, bw, 20, () -> go(command))).enabled = command != null;
+			x += bw + 6;
+		}
 	}
 
 	private void go(String command) {
-		minecraft.openScreen(null);
-		if (minecraft.player != null) {
-			minecraft.player.sendChat(command);
-		}
+		Mc.open(null);
+		Mc.say(command);
 	}
 
 	@Override
 	protected void paint(float a) {
 		Draw.rect(0, 0, w, h, Draw.alpha(0xB3000000, a));
-		float top = h / 2 - 78;
+		float top = h / 2 - 90;
 		Fonts.center("Quick Play", w / 2, top - 22, 13, Fonts.SEMI, Draw.alpha(Theme.TEXT, a));
 		float x = left();
 		for (String[] game : Hypixel.GAMES) {
@@ -61,14 +65,14 @@ public final class QuickPlayScreen extends SoulScreen {
 	}
 
 	@Override
-	protected void keyPressed(char chr, int key) {
-		if (key == 1) {
-			minecraft.openScreen(parent);
+	void typed(char chr, int key) {
+		if (key == ESC) {
+			Mc.open(parent);
 		}
 	}
 
 	@Override
-	public boolean shouldPauseGame() {
+	boolean pauses() {
 		return false;
 	}
 }

@@ -1,13 +1,15 @@
 package dev.soulclient.pvp;
 
-import dev.soulclient.hud.core.HudModule;
-import dev.soulclient.hud.core.HudStyle;
 import dev.soulclient.hud.core.SoulHudApi;
 import dev.soulclient.pvp.hud.McData;
 import dev.soulclient.pvp.hud.McGfx;
 import dev.soulclient.pvp.hud.Overlay;
 import dev.soulclient.pvp.hud.PvpModules;
+import dev.soulclient.pvp.hypixel.Game;
 import dev.soulclient.pvp.hypixel.Hypixel;
+import dev.soulclient.pvp.soul.Invites;
+import dev.soulclient.pvp.soul.Link;
+import dev.soulclient.pvp.soul.Toasts;
 import dev.soulclient.pvp.ui.Draw;
 import dev.soulclient.pvp.ui.HudEditScreen;
 import dev.soulclient.pvp.ui.QuickPlayScreen;
@@ -18,6 +20,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.living.player.LocalClientPlayerEntity;
 import net.minecraft.client.options.KeyBinding;
+import net.minecraft.client.options.ServerListEntry;
 import net.minecraft.client.render.Window;
 import net.minecraft.world.HitResult;
 import org.apache.logging.log4j.LogManager;
@@ -41,44 +44,60 @@ public final class SoulPvp implements ClientModInitializer {
 	public static final KeyBinding HUD_KEY = new KeyBinding("Show/Hide HUD", 64, KEYS);
 	public static final KeyBinding ZOOM_KEY = new KeyBinding("Zoom", 46, KEYS);
 	public static final KeyBinding QUICK_KEY = new KeyBinding("Hypixel Quick Play", 34, KEYS);
+	public static final KeyBinding AGAIN_KEY = new KeyBinding("Hypixel Play Again", 0, KEYS);
+	public static final KeyBinding YES_KEY = new KeyBinding("Accept Invite", 21, KEYS);
+	public static final KeyBinding NO_KEY = new KeyBinding("Deny Invite", 49, KEYS);
+	public static final KeyBinding BEHIND_KEY = new KeyBinding("Look Behind", 47, KEYS);
+	/** For Reconnect. */
+	public static ServerListEntry lastServer;
 
 	@Override
 	public void onInitializeClient() {
 		Cfg.load();
-		SoulHudApi.register(PvpModules.all());
-		// Counters stack in the top left. Armor sits by the hotbar, because 1.8.9 servers
-		// fill the right side with a scoreboard.
-		for (HudModule m : SoulHudApi.modules()) {
-			switch (m.id) {
-				case "watermark": m.defaults(false, 4, 222); break;
-				case "fps": m.defaults(true, 4, 4); break;
-				case "cps": m.defaults(true, 4, 22); break;
-				case "ping": m.defaults(true, 4, 40); break;
-				case "coords": m.defaults(true, 4, 58); break;
-				case "server": m.defaults(false, 4, 186); break;
-				case "armor": m.defaults(true, -80, -4); break;
-				default:
-			}
-		}
-		HudStyle.accentIndex = 6; // grey labels, white values; the saved choice wins
+		PvpModules.register();
+		Link.start();
 		SoulHudApi.liveData = McData.INSTANCE;
 		SoulHudApi.editorOpener = () -> Minecraft.getInstance().openScreen(new HudEditScreen(Minecraft.getInstance().screen));
 	}
 
 	public static KeyBinding[] keys() {
-		return new KeyBinding[]{MENU_KEY, HUD_KEY, ZOOM_KEY, QUICK_KEY};
+		return new KeyBinding[]{MENU_KEY, HUD_KEY, ZOOM_KEY, QUICK_KEY, AGAIN_KEY, YES_KEY, NO_KEY, BEHIND_KEY};
+	}
+
+	/** The view before Look Behind was pressed, or -1. */
+	private static int before = -1;
+
+	/** Every frame: while the key is held the camera looks back. */
+	public static void lookBehind(Minecraft mc) {
+		boolean held = mc.player != null && mc.screen == null && BEHIND_KEY.isPressed();
+		if (held && before < 0) {
+			before = mc.options.perspective;
+			mc.options.perspective = 2;
+		} else if (!held && before >= 0) {
+			mc.options.perspective = before;
+			before = -1;
+		}
 	}
 
 	/** End of every client tick. */
 	public static void tick(Minecraft mc) {
+		if (mc.getCurrentServerEntry() != null) {
+			lastServer = mc.getCurrentServerEntry();
+		}
 		if (mc.player == null || mc.world == null) {
 			return;
 		}
 		Movement.tick(mc);
 		Combat.tick(mc);
 		Hypixel.tick();
+		Game.tick();
+		Link.tick();
 		if (mc.screen != null) {
 			return;
+		}
+		Invites.tick();
+		if (AGAIN_KEY.consumeClick()) {
+			Hypixel.playAgain();
 		}
 		while (HUD_KEY.consumeClick()) {
 			SoulHudApi.toggle();
@@ -109,6 +128,10 @@ public final class SoulPvp implements ClientModInitializer {
 		}
 		Window w = new Window(mc);
 		Draw.scale(w.getScale());
+		if (!(mc.screen instanceof SoulScreen)) {
+			Toasts.render(w.getWidth());
+			Invites.render(w.getWidth(), -1, -1);
+		}
 		Overlay.crosshair(mc, w.getWidth(), w.getHeight());
 		if (!mc.options.debugEnabled && !(mc.screen instanceof SoulScreen)) {
 			SoulHudApi.render(McGfx.INSTANCE, McData.INSTANCE, w.getWidth(), w.getHeight());

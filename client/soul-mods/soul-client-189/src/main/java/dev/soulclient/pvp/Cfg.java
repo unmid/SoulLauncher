@@ -19,7 +19,7 @@ public final class Cfg {
 	private Cfg() {
 	}
 
-	public enum Tab { PVP, VISUAL, PERFORMANCE, HYPIXEL }
+	public enum Tab { PVP, VISUAL, PERFORMANCE, HYPIXEL, CHAT, LOCKER }
 
 	/** One setting. {@code choices == null && max == 0} is a plain switch. */
 	public static final class Opt {
@@ -123,7 +123,12 @@ public final class Cfg {
 	public static final Opt SCOREBOARD = choice(Tab.VISUAL, "scoreboard", "Scoreboard", "Clean hides the red numbers", 1, "Vanilla", "Clean", "Hidden");
 	public static final Opt OWN_NAMETAG = toggle(Tab.VISUAL, "ownNametag", "Own Name Tag", "See your name tag in third person", true);
 	public static final Opt TIME = choice(Tab.VISUAL, "time", "World Time", "Only changes what you see", 0, "Server", "Morning", "Noon", "Sunset", "Night");
+	public static final Opt SCENES = toggle(Tab.VISUAL, "scenes", "Moving Home Screen", "Off shows a still picture", true);
 	public static final Opt NO_WEATHER = toggle(Tab.VISUAL, "noWeather", "Clear Weather", "No rain or snow, more FPS", true);
+
+	public static final Opt MOTION_BLUR = slider(Tab.VISUAL, "motionBlur", "Motion Blur", "Smooth trails when you look around; 0 is off", 0, 0, 80, 5, "%");
+	public static final Opt ITEM_PHYSICS = toggle(Tab.VISUAL, "itemPhysics", "Item Physics", "Dropped items tumble and lie on the ground", true);
+	public static final Opt HIT_COLOR = choice(Tab.VISUAL, "hitColor", "Hit Color", "Color of whoever gets hit", 0, "Red", "Gold", "Blue", "Green", "White", "Off");
 
 	// ---- performance ---------------------------------------------------------
 	public static final Opt BACKGROUND_FPS = slider(Tab.PERFORMANCE, "backgroundFps", "Background FPS", "Limit while you're in another window", 15, 5, 60, 5, "fps");
@@ -134,8 +139,22 @@ public final class Cfg {
 
 	// ---- Hypixel -------------------------------------------------------------
 	public static final Opt AUTO_GG = toggle(Tab.HYPIXEL, "autoGG", "Auto GG", "Says gg once when a game ends", false);
+	public static final Opt INVITE_BOX = toggle(Tab.HYPIXEL, "inviteBox", "Invite Box", "Small box in the corner for party, friend and duel invites", true);
 	public static final Opt HIDE_LOBBY = toggle(Tab.HYPIXEL, "hideLobby", "Hide Lobby Messages", "Join and mystery box spam", true);
 	public static final Opt HIDE_ADS = toggle(Tab.HYPIXEL, "hideAds", "Hide Store Ads", "Server shop reminders", true);
+
+	public static final Opt HIDE_FRIEND_JOINS = toggle(Tab.HYPIXEL, "hideFriendJoins", "Hide Joined and Left", "Friend and guild messages", false);
+
+	// ---- chat ----------------------------------------------------------------
+	public static final Opt CHAT_COMPACT = toggle(Tab.CHAT, "chatCompact", "Stack Repeats", "The same message again becomes (x2)", true);
+	public static final Opt CHAT_TIME = toggle(Tab.CHAT, "chatTime", "Timestamps", "Time in front of every message", false);
+	public static final Opt CHAT_MENTION = toggle(Tab.CHAT, "chatMention", "Name Sound", "A sound when somebody writes your name", true);
+
+	// ---- cosmetics -----------------------------------------------------------
+	public static final Opt COSMETICS = toggle(Tab.LOCKER, "cosmetics", "Cosmetics", "Capes, hats, wings and auras", true);
+	public static final Opt OTHERS_COSMETICS = toggle(Tab.LOCKER, "othersCosmetics", "Cosmetics of Others", "Off shows only yours, for more FPS", true);
+	public static final Opt COSMETIC_DISTANCE = slider(Tab.LOCKER, "cosmeticDistance", "Cosmetic Distance", "Hide cosmetics of players past this", 32, 8, 64, 4, "m");
+	public static final Opt AURAS = choice(Tab.LOCKER, "auras", "Auras", "Particles around players", 0, "Everyone", "Only mine", "Off");
 
 	// ---- file ----------------------------------------------------------------
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();

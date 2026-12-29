@@ -84,7 +84,7 @@ public final class Driver implements ClientModInitializer {
 			case "screen":
 				main(() -> {
 					mc.openScreen(a[1].equals("none") ? null : a[1].equals("pause") ? new GameMenuScreen() : a[1].equals("hud") ? new HudEditScreen(null)
-							: a[1].equals("quick") ? new QuickPlayScreen(null) : new SoulMenuScreen(null));
+							: a[1].equals("title") ? new dev.soulclient.pvp.ui.SoulTitleScreen() : a[1].equals("quick") ? new QuickPlayScreen(null) : new SoulMenuScreen(null));
 					if (a[1].equals("menu")) {
 						((SoulMenuScreen) mc.screen).show(Integer.parseInt(a[2]));
 					}
@@ -98,6 +98,100 @@ public final class Driver implements ClientModInitializer {
 							o.set(Double.parseDouble(a[2]));
 						}
 					}
+					return null;
+				});
+				break;
+			case "wear": // wear cape_soul,hat_cap ("-" takes everything off)
+				for (String slot : dev.soulclient.pvp.soul.Item.SLOTS) {
+					dev.soulclient.pvp.soul.Link.act("equip", "slot", slot);
+				}
+				if (!a[1].equals("-")) {
+					for (String id : a[1].split(",")) {
+						dev.soulclient.pvp.soul.Link.act("equip", "slot", id.substring(0, id.indexOf('_')), "id", id);
+					}
+				}
+				Thread.sleep(700);
+				break;
+			case "scroll":
+				main(() -> {
+					java.lang.reflect.Field f = SoulMenuScreen.class.getDeclaredField("scrollTo");
+					f.setAccessible(true);
+					f.set(mc.screen, Float.parseFloat(a[1]));
+					return null;
+				});
+				break;
+			case "slot":
+				main(() -> {
+					java.lang.reflect.Field f = SoulMenuScreen.class.getDeclaredField("slot");
+					f.setAccessible(true);
+					f.set(null, Integer.parseInt(a[1]));
+					((SoulMenuScreen) mc.screen).show(6);
+					return null;
+				});
+				break;
+			case "dummy": // dummy <uuid> dx,dz,yaw : another player next to us
+				main(() -> {
+					String[] at = a[2].split(",");
+					net.minecraft.client.entity.living.player.RemoteClientPlayerEntity p = new net.minecraft.client.entity.living.player.RemoteClientPlayerEntity(mc.world,
+							new com.mojang.authlib.GameProfile(java.util.UUID.fromString(a[1]), "Dummy" + at[0].replace("-", "m")));
+					float yaw = Float.parseFloat(at[2]);
+					p.updatePositionAndAngles(mc.player.x + Double.parseDouble(at[0]), mc.player.y, mc.player.z + Double.parseDouble(at[1]), yaw, 0f);
+					p.headYaw = p.lastHeadYaw = p.bodyYaw = p.lastBodyYaw = yaw;
+					p.capeX = p.lastCapeX = p.x;
+					p.capeY = p.lastCapeY = p.y;
+					p.capeZ = p.lastCapeZ = p.z;
+					mc.world.addEntity(p);
+					return null;
+				});
+				break;
+			case "click": // click x,y in parts of the window (0..1)
+				main(() -> {
+					String[] at = a[1].split(",");
+					org.lwjgl.input.Mouse.setCursorPosition(Math.round(Float.parseFloat(at[0]) * mc.width), Math.round((1 - Float.parseFloat(at[1])) * mc.height));
+					return null;
+				});
+				Thread.sleep(300);
+				main(() -> {
+					((dev.soulclient.pvp.ui.SoulScreen) mc.screen).press();
+					return null;
+				});
+				break;
+			case "chat": // a line from the server
+				main(() -> {
+					String line = String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)).replace("&", "\u00a7");
+					mc.getNetworkHandler().handleChatMessage(new net.minecraft.network.packet.s2c.play.ChatMessageS2CPacket(new net.minecraft.text.LiteralText(line)));
+					return null;
+				});
+				break;
+			case "hypixel": // a chat line as if from Hypixel
+				main(() -> {
+					dev.soulclient.pvp.soul.Invites.hypixel(String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)));
+					return null;
+				});
+				break;
+			case "kicked":
+				main(() -> {
+					dev.soulclient.pvp.SoulPvp.lastServer = new net.minecraft.client.options.ServerListEntry("x", "play.example.net", false);
+					mc.openScreen(new net.minecraft.client.gui.screen.menu.multiplayer.DisconnectedScreen(null, "connect.failed", new net.minecraft.text.LiteralText("Timed out")));
+					return null;
+				});
+				break;
+			case "parse": { // checks against lines Hypixel really sends
+				Class<?> g = dev.soulclient.pvp.hypixel.Game.class;
+				java.lang.reflect.Method read = g.getDeclaredMethod("read", String.class, java.util.List.class);
+				read.setAccessible(true);
+				for (String[] t : new String[][]{
+						{"BED WARS", "12/28/26  m12AB", "", "Map: Lotus", "Players: 7/8", "", "Starting in 14s", "Mode: Solo", "www.hypixel.net"},
+						{"BED WARS", "12/28/26  m12AB", "Diamond II in 4:32", "R Red: V YOU", "B Blue: 3", "Kills: 4", "Final Kills: 2", "Beds Broken: 1", "www.hypixel.net"},
+						{"SKYWARS", "12/28/26  m31C", "Next Event:", "Refill 2:11", "Players left: 7", "Kills: 3", "Map: Frostbite", "Mode: Insane", "www.hypixel.net"}}) {
+					read.invoke(null, t[0], java.util.Arrays.asList(t).subList(1, t.length));
+					System.out.println("[TEST] parsed " + dev.soulclient.pvp.hypixel.Game.name() + " | " + dev.soulclient.pvp.hypixel.Game.map() + " | " + dev.soulclient.pvp.hypixel.Game.lines() + " | started " + (dev.soulclient.pvp.hypixel.Game.startedAt() > 0));
+				}
+				break;
+			}
+			case "title":
+				main(() -> {
+					mc.gui.setTitles(String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)), null, 10, 60, 10);
 					return null;
 				});
 				break;

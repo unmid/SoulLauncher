@@ -1,14 +1,6 @@
 package dev.soulclient.pvp.ui;
 
 import dev.soulclient.pvp.SoulPvp;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.render.TextRenderer;
-import net.minecraft.client.render.platform.GlStateManager;
-import net.minecraft.client.render.texture.TextureUtil;
-import net.minecraft.client.render.vertex.BufferBuilder;
-import net.minecraft.client.render.vertex.DefaultVertexFormat;
-import net.minecraft.client.render.vertex.Tesselator;
-import org.lwjgl.opengl.GL11;
 
 import java.awt.Color;
 import java.awt.Font;
@@ -145,7 +137,7 @@ public final class Fonts {
 			}
 		}
 		img.setRGB(0, 0, w, img.getHeight(), px, 0, w);
-		return TextureUtil.upload(TextureUtil.genTextures(), img, true, false);
+		return Gl.upload(img, true);
 	}
 
 	private static boolean covered(Face f, String s) {
@@ -169,7 +161,7 @@ public final class Fonts {
 	public static float width(String s, float size, int weight, float spacing) {
 		Face f = face(weight, size);
 		if (!covered(f, s)) {
-			return Minecraft.getInstance().textRenderer.getWidth(s) * size / 9f;
+			return Gl.textWidth(s) * size / 9f;
 		}
 		float w = 0;
 		for (int i = 0; i < s.length(); i++) {
@@ -213,24 +205,15 @@ public final class Fonts {
 		}
 		Face f = face(weight, size);
 		if (!covered(f, s)) {
-			vanilla(s, x, cy, size / 9f, color);
+			Gl.text(s, x, cy - 4 * size / 9f, size / 9f, color, false);
 			return;
 		}
 		float k = 1f / Draw.scale();
 		// Whole physical pixels: the sheet was made for exactly this grid.
 		float penX = Math.round(x / k);
 		float base = Math.round(cy / k + f.cap / 2);
-		int r = color >> 16 & 255;
-		int g = color >> 8 & 255;
-		int b = color & 255;
-		int a = color >>> 24;
-		Draw.setup();
-		GlStateManager.enableTexture();
-		GlStateManager.color4f(1, 1, 1, 1);
-		GlStateManager.bindTexture(f.texture);
-		BufferBuilder buf = Draw.buffer();
-		buf.begin(GL11.GL_QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
-		double t = 1.0 / f.size;
+		Gl.beginImage(f.texture);
+		float t = 1f / f.size;
 		for (int i = 0; i < s.length(); i++) {
 			int c = slot(s.charAt(i));
 			if (f.w[c] > 2) {
@@ -238,30 +221,17 @@ public final class Fonts {
 				float y0 = (base + f.oy[c]) * k;
 				float x1 = x0 + f.w[c] * k;
 				float y1 = y0 + f.h[c] * k;
-				double u0 = f.u[c] * t;
-				double v0 = f.v[c] * t;
-				double u1 = u0 + f.w[c] * t;
-				double v1 = v0 + f.h[c] * t;
-				buf.vertex(x0, y1, 0).texture(u0, v1).color(r, g, b, a).nextVertex();
-				buf.vertex(x1, y1, 0).texture(u1, v1).color(r, g, b, a).nextVertex();
-				buf.vertex(x1, y0, 0).texture(u1, v0).color(r, g, b, a).nextVertex();
-				buf.vertex(x0, y0, 0).texture(u0, v0).color(r, g, b, a).nextVertex();
+				float u0 = f.u[c] * t;
+				float v0 = f.v[c] * t;
+				float u1 = u0 + f.w[c] * t;
+				float v1 = v0 + f.h[c] * t;
+				Gl.v(x0, y1, u0, v1, color);
+				Gl.v(x1, y1, u1, v1, color);
+				Gl.v(x1, y0, u1, v0, color);
+				Gl.v(x0, y0, u0, v0, color);
 			}
 			penX += f.adv[c] + spacing / k;
 		}
-		Tesselator.getInstance().end();
-		Draw.finish();
-	}
-
-	private static void vanilla(String s, float x, float cy, float scale, int color) {
-		TextRenderer tr = Minecraft.getInstance().textRenderer;
-		Draw.setup();
-		GlStateManager.enableTexture();
-		GlStateManager.pushMatrix();
-		GlStateManager.translatef(x, cy - 4 * scale, 0);
-		GlStateManager.scalef(scale, scale, 1);
-		tr.draw(s, 0, 0, color, false);
-		GlStateManager.popMatrix();
-		Draw.finish();
+		Gl.endImage();
 	}
 }
