@@ -1,5 +1,8 @@
 name: Release
 
+# A v* tag builds and publishes a release. Started by hand it only builds: the
+# installer is then under "Artifacts" on the page of the run.
+
 on:
   push:
     tags:
@@ -33,9 +36,15 @@ jobs:
         run: npm ci
 
       - name: Build and publish
+        if: github.ref_type == 'tag'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EOS_PRODUCT_ID: ${{ secrets.EOS_PRODUCT_ID }}
+          EOS_SANDBOX_ID: ${{ secrets.EOS_SANDBOX_ID }}
+          EOS_DEPLOYMENT_ID: ${{ secrets.EOS_DEPLOYMENT_ID }}
+          EOS_CLIENT_ID: ${{ secrets.EOS_CLIENT_ID }}
+          EOS_CLIENT_SECRET: ${{ secrets.EOS_CLIENT_SECRET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
@@ -44,3 +53,25 @@ jobs:
           releaseBody: 'Windows installer. Assets are signed for the in-app updater — existing installs update automatically. Code signing policy: https://github.com/unmid/SoulLauncher#code-signing-policy'
           releaseDraft: false
           prerelease: false
+
+      # Without the updater's signature, so the signing key isn't needed here.
+      - name: Build only
+        if: github.ref_type != 'tag'
+        shell: bash
+        env:
+          EOS_PRODUCT_ID: ${{ secrets.EOS_PRODUCT_ID }}
+          EOS_SANDBOX_ID: ${{ secrets.EOS_SANDBOX_ID }}
+          EOS_DEPLOYMENT_ID: ${{ secrets.EOS_DEPLOYMENT_ID }}
+          EOS_CLIENT_ID: ${{ secrets.EOS_CLIENT_ID }}
+          EOS_CLIENT_SECRET: ${{ secrets.EOS_CLIENT_SECRET }}
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > unsigned.json
+          npx tauri build --config unsigned.json
+
+      - name: Keep the installer
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoulLauncher-Setup
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
