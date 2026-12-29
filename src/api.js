@@ -17,6 +17,12 @@ const PREVIEW_GAME_VERSIONS = [
 ]
 const PREVIEW_SERVERS = [{ name: 'Soul Community', ip: 'play.soul.example', port: 25565, icon: '', motd: 'Preview server list', category: 'Community', sponsored: false, minVersion: '26.2' }]
 
+export const NO_SOCIAL = {
+  phase: 'signedOut', error: '', me: null, look: {}, minutes: 0, days: 0, coins: 0, gifts: [], giving: [], recent: [], today: 0, since: 0,
+  wheel: { ready: false, next: 0, last: { place: 0, coins: 0, item: null, n: 0 }, chances: [] },
+  unlocked: [], friends: [], requests: [], sent: [], server: null,
+}
+
 export const api = {
   // settings
   getSettings: () => invoke('get_settings'),
@@ -71,6 +77,8 @@ export const api = {
   openSpaceFolder: (spaceId) => invoke('open_space_folder', { spaceId }),
   exportSpace: (spaceId, path) => invoke('export_space', { spaceId, path }),
   importSpace: (path) => invoke('import_space', { path }),
+  /** Say yes to a Space a friend sent. */
+  acceptSpace: (uuid) => invoke('accept_space', { uuid }),
 
   // content (mods / packs / shaders)
   searchContent: ({ source = 'modrinth', kind = 'mod', query = '', mcVersion = '', loader = '', sort = 'relevance', offset = 0 }) =>
@@ -129,13 +137,21 @@ export const api = {
   // accounts
   listAccounts: () => invoke('list_accounts'),
   addOfflineAccount: (name) => invoke('add_offline_account', { name }),
+  /** Gives an offline account a password so it can use Soul Online. */
+  offlineLogin: (accountId, password) => invoke('offline_login', { accountId, password }),
   loginMicrosoft: () => invoke('login_microsoft'),
   removeAccount: (accountId) => invoke('remove_account', { accountId }),
   switchAccount: (accountId) => invoke('switch_account', { accountId }),
   validateAccount: (accountId) => invoke('validate_account', { accountId }),
   getAccountProfile: (accountId) => invoke('get_account_profile', { accountId }),
+  savedProfile: (accountId) => invoke('saved_profile', { accountId }),
   setCape: (accountId, capeId) => invoke('set_cape', { accountId, capeId }),
   uploadSkin: (accountId, path, variant) => invoke('upload_skin', { accountId, path, variant }),
+  /** [{ hash, data, slim, t, name }], worn before or saved in the official launcher */
+  skinHistory: (accountId) => invoke('skin_history', { accountId }),
+  wearOldSkin: (accountId, hash, slim) => invoke('wear_old_skin', { accountId, hash, slim }),
+  /** [data URL, slim arms] or null */
+  playerSkin: (uuid) => isTauriRuntime() ? invoke('player_skin', { uuid }) : Promise.resolve(null),
 
   // optimize / storage
   hardwareScan: () => isTauriRuntime() ? invoke('hardware_scan') : Promise.resolve(null),
@@ -146,7 +162,6 @@ export const api = {
 
   // update
   checkUpdate: () => isTauriRuntime() ? invoke('check_update') : Promise.resolve({ available: false }),
-  downloadUpdate: (url) => invoke('download_update', { url }),
 
   // misc
   fetchBytesB64: (url) => invoke('fetch_bytes_b64', { url }),
@@ -161,10 +176,16 @@ export const api = {
     if (!isTauriRuntime()) return Promise.resolve(() => {})
     try { return Promise.resolve(listen('space-progress', (e) => handler(e.payload))).catch(() => () => {}) } catch { return Promise.resolve(() => {}) }
   },
-  onUpdateProgress: (handler) => {
-    if (!isTauriRuntime()) return Promise.resolve(() => {})
-    try { return Promise.resolve(listen('update-progress', (e) => handler(e.payload))).catch(() => () => {}) } catch { return Promise.resolve(() => {}) }
+  // cosmetics and friends
+  socialState: () => isTauriRuntime() ? invoke('social_state') : Promise.resolve(NO_SOCIAL),
+  /** { do: 'equip' | 'add' | 'accept' | 'decline' | 'remove' | 'invite' | 'join' | 'dismiss' | 'buy' | 'gift' | 'open' | 'share' | 'refuse' | 'spin', ... }; resolves to a message for the player or ''. */
+  socialAct: (action) => invoke('social_act', { action }),
+  onSocial: async (onView, onToast) => {
+    if (!isTauriRuntime()) return () => {}
+    const stops = await Promise.all([listen('social', (e) => onView(e.payload)), listen('social-toast', (e) => onToast(e.payload))])
+    return () => stops.forEach((stop) => stop())
   },
+  onAccounts: (handler) => isTauriRuntime() ? listen('accounts-changed', handler) : Promise.resolve(() => {}),
   onLog: (handler) => {
     if (!isTauriRuntime()) return Promise.resolve(() => {})
     try { return Promise.resolve(listen('app-log', (e) => handler(e.payload))).catch(() => () => {}) } catch { return Promise.resolve(() => {}) }

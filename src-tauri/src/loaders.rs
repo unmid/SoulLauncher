@@ -137,7 +137,37 @@ pub fn needs_legacy_fabric(mc: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Forge
 
+/// Every build of a loader listed in its Maven repository.
+async fn maven_versions(http: &reqwest::Client, url: &str) -> Result<Vec<String>, String> {
+    let text = http
+        .get(url)
+        .timeout(std::time::Duration::from_secs(20))
+        .send().await.map_err(|e| e.to_string())?
+        .error_for_status().map_err(|e| e.to_string())?
+        .text().await.map_err(|e| e.to_string())?;
+    Ok(text.split("<version>").skip(1).filter_map(|p| Some(p[..p.find("</version>")?].trim().to_string())).collect())
+}
+
 pub async fn forge_versions(http: &reqwest::Client, mc: &str) -> Result<Vec<String>, String> {
+    let all = maven_versions(http, "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml").await;
+    let mut list = forge_builds(&all.unwrap_or_default(), mc);
+    if list.is_empty() {
+        list = forge_promoted(http, mc).await?;
+    }
+    Ok(list)
+}
+
+/// "26.4.1-68.0.2" is build 68.0.2 for 26.4.1, not one for 26.4.
+fn forge_builds(all: &[String], mc: &str) -> Vec<String> {
+    let mut list: Vec<String> = all.iter().filter_map(|v| v.strip_prefix(mc)?.strip_prefix('-')).map(str::to_string).collect();
+    list.sort_by(|a, b| crate::modmeta::newer(b, a));
+    list.dedup();
+    list.truncate(60);
+    list
+}
+
+/// The two builds Forge recommends, in case its full list can't be read.
+async fn forge_promoted(http: &reqwest::Client, mc: &str) -> Result<Vec<String>, String> {
     let url = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json";
     let v: Value = http
         .get(url)
@@ -365,7 +395,7 @@ async fn download_file(http: &reqwest::Client, url: &str, dest: &PathBuf) -> Res
 }
 
 // ---------------------------------------------------------------------------
-// OptiFine — same layout the official OptiFine installer creates for the
+// OptiFine, same layout the official OptiFine installer creates for the
 // vanilla launcher: the installer jar itself becomes a library,
 // launchwrapper-of is extracted, and a small profile (inheritsFrom vanilla)
 // adds OptiFineTweaker. The tweaker applies OptiFine's pre-baked patches at
@@ -390,8 +420,61 @@ impl OfEntry {
         self.filename.starts_with("preview_")
     }
     pub fn download_url(&self) -> String {
-        format!("{OF_MIRROR}/{}/{}/{}", self.mc, self.ty, self.patch)
+        // The mirror writes 1.8 and 1.9 as 1.8.0 and 1.9.0, like the file names.
+        let mc = self.filename.split('_').skip_while(|p| *p != "OptiFine").nth(1).unwrap_or(&self.mc);
+        format!("{OF_MIRROR}/{mc}/{}/{}", self.ty, self.patch)
     }
+
+    /// "preview_OptiFine_26.2_HD_U_K2_pre5.jar"
+    fn from_filename(filename: &str) -> Option<OfEntry> {
+        let name = filename.strip_suffix(".jar")?;
+        let name = name.strip_prefix("preview_").unwrap_or(name).strip_prefix("OptiFine_")?;
+        let (mc, build) = name.split_once('_')?;
+        let (ty, patch) = build.rsplit_once('_')?;
+        let safe = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
+        (safe(mc) && safe(ty) && safe(patch)).then(|| OfEntry { mc: of_mc(mc), ty: ty.into(), patch: patch.into(), filename: filename.into() })
+    }
+}
+
+/// Mojang calls it 1.9, OptiFine 1.9.0.
+fn of_mc(mc: &str) -> String {
+    match mc.strip_suffix(".0") {
+        Some(short) if short.starts_with("1.") => short.into(),
+        _ => mc.into(),
+    }
+}
+
+const OF_SITE: &str = "https://optifine.net";
+
+/// Builds on OptiFine's own download page, newest first.
+async fn optifine_site(http: &reqwest::Client) -> Result<Vec<OfEntry>, String> {
+    let page = site_page(http, &format!("{OF_SITE}/downloads")).await?;
+    let mut out: Vec<OfEntry> = Vec::new();
+    for part in page.split("adloadx?f=").skip(1) {
+        let name = part.split(|c: char| !(c.is_ascii_alphanumeric() || "._-".contains(c))).next().unwrap_or("");
+        if let Some(e) = OfEntry::from_filename(name) {
+            if !out.iter().any(|o| o.filename == e.filename) {
+                out.push(e);
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn site_page(http: &reqwest::Client, url: &str) -> Result<String, String> {
+    http.get(url)
+        .timeout(std::time::Duration::from_secs(12))
+        .send().await.map_err(|e| e.to_string())?
+        .error_for_status().map_err(|e| e.to_string())?
+        .text().await.map_err(|e| e.to_string())
+}
+
+/// OptiFine's own link for a file; it only works for a short while.
+async fn optifine_site_link(http: &reqwest::Client, filename: &str) -> Result<String, String> {
+    let page = site_page(http, &format!("{OF_SITE}/adloadx?f={filename}")).await?;
+    let at = page.find("downloadx?f=").ok_or("OptiFine's site has no download for this build")?;
+    let link: String = page[at..].chars().take_while(|c| !"'\"<> ".contains(*c)).collect();
+    Ok(format!("{OF_SITE}/{}", link.replace("&amp;", "&")))
 }
 
 /// The mirror's full build list, fetched ONCE per 30 minutes and shared by the
@@ -409,36 +492,39 @@ async fn optifine_list(http: &reqwest::Client) -> Result<std::sync::Arc<Vec<OfEn
             return Ok(cached.clone());
         }
     }
-    let v: Value = http
-        .get(format!("{OF_MIRROR}/versionList"))
-        .timeout(std::time::Duration::from_secs(8))
-        .send()
-        .await
-        .map_err(|e| format!("Can't reach the OptiFine mirror: {e}"))?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut entries = Vec::new();
-    if let Some(arr) = v.as_array() {
-        for e in arr {
-            let mc = e.get("mcversion").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let ty = e.get("type").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let patch = e.get("patch").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let filename = e.get("filename").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            if mc.is_empty() || ty.is_empty() || patch.is_empty() {
-                continue;
-            }
-            entries.push(OfEntry { mc, ty, patch, filename });
+    // OptiFine's site has new builds first; the mirror still has some old ones.
+    let (site, mirror) = tokio::join!(optifine_site(http), optifine_mirror(http));
+    if let (Err(e), Err(_)) = (&site, &mirror) {
+        return Err(format!("Can't reach OptiFine: {e}"));
+    }
+    let mut entries = site.unwrap_or_default();
+    for e in mirror.unwrap_or_default() {
+        if !entries.iter().any(|o| o.mc == e.mc && o.label() == e.label()) {
+            entries.push(e);
         }
     }
-    // BMCLAPI returns the list oldest-first; flip it so the newest (best)
-    // builds come out on top everywhere (picker default + truncation).
-    entries.reverse();
     let arc = std::sync::Arc::new(entries);
     *guard = Some((std::time::Instant::now(), arc.clone()));
     Ok(arc)
+}
+
+async fn optifine_mirror(http: &reqwest::Client) -> Result<Vec<OfEntry>, String> {
+    let v: Value = http
+        .get(format!("{OF_MIRROR}/versionList"))
+        .timeout(std::time::Duration::from_secs(8))
+        .send().await.map_err(|e| e.to_string())?
+        .error_for_status().map_err(|e| e.to_string())?
+        .json().await.map_err(|e| e.to_string())?;
+    let text = |e: &Value, k: &str| e.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let mut entries: Vec<OfEntry> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| OfEntry { mc: of_mc(&text(e, "mcversion")), ty: text(e, "type"), patch: text(e, "patch"), filename: text(e, "filename") })
+        .filter(|e| !e.mc.is_empty() && !e.ty.is_empty() && !e.patch.is_empty())
+        .collect();
+    entries.reverse(); // it answers oldest first
+    Ok(entries)
 }
 
 /// Available OptiFine builds for a Minecraft version, e.g. ["HD_U_I6", ...].
@@ -510,7 +596,10 @@ pub async fn install_optifine(
 
     log("Downloading OptiFine...".into());
     let installer = root.join("cache").join(&filename);
-    download_file(http, &dl_url, &installer).await?;
+    if let Err(e) = download_file(http, &dl_url, &installer).await {
+        let link = optifine_site_link(http, &filename).await.map_err(|_| e)?;
+        download_file(http, &link, &installer).await?;
+    }
 
     // the installer jar is the OptiFine library itself (official layout)
     let of_lib_path = format!("optifine/OptiFine/{mc}_{ofver_clean}/{filename}");
@@ -643,6 +732,35 @@ fn contains_version(id: &str, ver: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_versions_are_understood_without_an_update() {
+        let e = OfEntry::from_filename("preview_OptiFine_26.2_HD_U_K2_pre5.jar").unwrap();
+        assert_eq!((e.mc.as_str(), e.label().as_str(), e.is_preview()), ("26.2", "HD_U_K2_pre5", true));
+        let e = OfEntry::from_filename("OptiFine_1.9.0_HD_U_I5.jar").unwrap();
+        assert_eq!((e.mc.as_str(), e.download_url().rsplit('/').nth(2)), ("1.9", Some("1.9.0")));
+        assert!(OfEntry::from_filename("OptiFine_../../x_HD_U_1.jar").is_none());
+        let all = ["26.4-67.0.8", "26.4.1-68.0.2", "26.4.1-68.0.10", "1.7.10-10.13.4.1614-1.7.10"].map(String::from);
+        assert_eq!(forge_builds(&all, "26.4.1"), ["68.0.10", "68.0.2"]);
+        assert_eq!(forge_builds(&all, "1.7.10"), ["10.13.4.1614-1.7.10"]);
+    }
+
+    /// What the sites offer today.
+    #[tokio::test]
+    #[ignore = "needs internet"]
+    async fn live_versions() {
+        let http = reqwest::Client::builder().user_agent("SoulLauncher").build().unwrap();
+        let latest = crate::mojang::fetch_manifest(&http).await.unwrap().remove(0).id;
+        for (loader, mc) in [("fabric", latest.as_str()), ("quilt", &latest), ("forge", &latest), ("neoforge", &latest), ("optifine", "26.3"), ("optifine", "1.9"), ("optifine", "1.8.9"), ("forge", "1.7.10")] {
+            println!("{loader} {mc}: {:?}", versions(&http, loader, mc).await.map(|v| v.into_iter().take(4).collect::<Vec<_>>()));
+        }
+        let link = optifine_site_link(&http, "OptiFine_1.20.1_HD_U_I6.jar").await.unwrap();
+        let file = std::env::temp_dir().join("soul-optifine-test.jar");
+        let _ = std::fs::remove_file(&file);
+        download_file(&http, &link, &file).await.unwrap();
+        println!("from optifine.net: {} KB", std::fs::metadata(&file).unwrap().len() / 1024);
+        std::fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn newest_prefers_stable_builds() {

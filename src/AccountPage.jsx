@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as skinview3d from 'skinview3d'
-import { api, avatarUrl, openFileDialog } from './api.js'
+import { LinearSRGBColorSpace } from 'three'
+import { api, openFileDialog } from './api.js'
+import { Face, SkinFigure } from './Face.jsx'
 import { useExit } from './useExit.js'
+import PasswordFields, { passwordReady } from './PasswordFields.jsx'
 import { IconMicrosoft, IconUser, IconPlus, IconCheck, IconX, IconKey, IconWarn, IconInfo, IconCape, IconRefresh, IconUpload, IconTrash } from './icons.jsx'
 
 /**
  * Renders the cape FRONT side only, cropped straight from the real texture
- * (the 10x16 "outside" face at x1..11, y0..16 in the 64x32 cape layout —
+ * (the 10x16 "outside" face at x1..11, y1..17 in the 64x32 cape layout —
  * works for any texture resolution). The back side and the elytra half of
  * the atlas are never shown, so every card looks like one clean cape front.
  */
@@ -26,7 +29,7 @@ function CapePreview({ url }) {
       const ctx = canvas.getContext('2d')
       ctx.imageSmoothingEnabled = false
       ctx.clearRect(0, 0, canvas.width, canvas.height)
-      ctx.drawImage(img, 1 * sx, 0, 10 * sx, 16 * sy, 0, 0, 10 * S, 16 * S)
+      ctx.drawImage(img, 1 * sx, 1 * sy, 10 * sx, 16 * sy, 0, 0, 10 * S, 16 * S)
     }
     img.src = url
     return () => { img.onload = null }
@@ -57,6 +60,7 @@ function SkinViewer({ profile, loading }) {
     // The FXAA pass smears alpha edges into dark outlines. Pixel-crisp is
     // what we want for Minecraft anyway.
     if (viewer.fxaaPass) viewer.fxaaPass.enabled = false
+    viewer.renderer.outputColorSpace = LinearSRGBColorSpace // without that pass colors would be brightened twice
     viewer.renderer.setClearColor(0x000000, 0)
     viewer.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     viewer.fov = 38
@@ -111,6 +115,7 @@ function ProfileSection({ activeAccount, notify }) {
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [variant, setVariant] = useState('classic')
+  const [old, setOld] = useState(null)
 
   const isMs = activeAccount?.kind === 'microsoft'
 
@@ -123,10 +128,29 @@ function ProfileSection({ activeAccount, notify }) {
       notify(String(e), 'error')
     } finally {
       setLoading(false)
+      api.skinHistory(activeAccount.id).then(setOld).catch(() => setOld([]))
     }
   }, [activeAccount?.id, isMs, notify]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { loadProfile() }, [loadProfile])
+  // Saved on this PC, so they don't have to wait for Mojang.
+  useEffect(() => {
+    setOld(null)
+    if (activeAccount?.kind === 'microsoft') api.skinHistory(activeAccount.id).then(setOld).catch(() => {})
+  }, [activeAccount?.id, activeAccount?.kind])
+
+  const wearOld = async (s) => {
+    setBusy(true)
+    try {
+      await api.wearOldSkin(activeAccount.id, s.hash, s.slim)
+      notify('Skin changed. Others see it in a minute or two')
+      await loadProfile()
+    } catch (e) {
+      notify(String(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const upload = async () => {
     const path = await openFileDialog({
@@ -217,37 +241,28 @@ function ProfileSection({ activeAccount, notify }) {
               </div>
             </div>
           </div>
-          {profile ? (
-            <div className="skin-list">
-              {profile.skins.map((s) => (
-                <div key={s.id} className={`skin-row ${s.active ? 'active' : ''}`}>
-                  <img src={avatarUrl(profile.name, 40)} alt="" draggable={false} />
-                  <div className="skin-row-info">
-                    <div className="skin-row-name">{s.variant === 'slim' ? 'Slim skin' : 'Classic skin'}</div>
-                    <div className="skin-row-sub">{s.active ? 'Equipped right now' : 'Stored on your profile'}</div>
-                  </div>
-                  {s.active && <span className="active-badge">Active</span>}
-                </div>
-              ))}
-              {profile.skins.length === 0 && <div className="toggle-sub" style={{ padding: '8px 2px' }}>No skins on this profile yet. Upload one above.</div>}
-            </div>
+          {profile?.saved && <div className="toggle-sub">Mojang can’t be reached. This is the skin saved on your PC.</div>}
+          {old === null ? (
+            <div className="skin-grid">{[0, 1, 2, 3].map((i) => <div key={i} className="skeleton skin-card" />)}</div>
           ) : (
-            <div className="skin-list">
-              {[0, 1].map((i) => (
-                <div key={i} className="skin-row">
-                  <div className="skeleton" style={{ width: 32, height: 32, borderRadius: 8 }} />
-                  <div style={{ flex: 1 }}>
-                    <div className="skeleton skeleton-line" style={{ width: '40%' }} />
-                    <div className="skeleton skeleton-line" style={{ width: '62%' }} />
-                  </div>
-                </div>
-              ))}
+            <div className="skin-grid">
+              {old.map((s, i) => {
+                const now = i === 0 && !s.name
+                return (
+                  <button key={s.hash} className={`skin-card ${now ? 'active' : ''}`} disabled={busy || now} onClick={() => wearOld(s)} title={s.name || undefined}>
+                    <SkinFigure data={s.data} slim={s.slim} />
+                    <span>{now ? 'Wearing' : 'Wear'}</span>
+                  </button>
+                )
+              })}
             </div>
           )}
+          <p className="field-hint">Every skin you wear is kept here. Skins from the Minecraft Launcher on this PC are here too. Mojang has no list of older ones.</p>
         </section>
 
         <section className="profile-section">
-          <div className="profile-card-title"><IconCape size={15} /> Capes</div>
+          <div className="profile-card-title"><IconCape size={15} /> Official capes</div>
+          <p className="field-hint">Everybody sees these. Wearing one takes off your Soul cape or wings.</p>
           {profile ? (
             profile.capes.length > 0 ? (
               <div className="cape-grid">
@@ -263,7 +278,7 @@ function ProfileSection({ activeAccount, notify }) {
                 ))}
               </div>
             ) : (
-              <div className="toggle-sub">No capes on this account. They come from events and Mojang promotions.</div>
+              <div className="toggle-sub">No official capes on this account. They come from events and Mojang promotions.</div>
             )
           ) : (
             <div className="cape-grid">
@@ -285,6 +300,7 @@ export default function AccountPage({ accounts, settings, activeAccount, refresh
   const [msBusy, setMsBusy] = useState(false)
   const [offlineOpen, setOfflineOpen] = useState(false)
   const [offlineName, setOfflineName] = useState('')
+  const [password, setPassword] = useState({ a: '', b: '' })
   const [offlineBusy, setOfflineBusy] = useState(false)
   const [removing, setRemoving] = useState(null)
   const { closing: offlineClosing, close: closeOffline } = useExit(() => setOfflineOpen(false))
@@ -334,9 +350,14 @@ export default function AccountPage({ accounts, settings, activeAccount, refresh
     setOfflineBusy(true)
     try {
       const acc = await api.addOfflineAccount(name)
+      if (password.a) {
+        await api.offlineLogin(acc.id, password.a)
+        await api.saveSettings({ ...(await api.getSettings()), socialOn: true })
+      }
       await Promise.all([refreshAccounts(), refreshSettings()])
       closeOffline()
       setOfflineName('')
+      setPassword({ a: '', b: '' })
       notify(`Offline account "${acc.username}" added`)
     } catch (e) {
       notify(String(e), 'error')
@@ -371,7 +392,7 @@ export default function AccountPage({ accounts, settings, activeAccount, refresh
           const active = a.id === settings?.activeAccountId || (!settings?.activeAccountId && a.id === activeAccount?.id)
           return (
             <div key={a.id} className={`acct-row ${active ? 'active' : ''}`}>
-              <img className="acct-avatar" src={avatarUrl(a.username, 56)} alt="" draggable={false} />
+              <Face className="acct-avatar" name={a.username} uuid={a.kind === 'microsoft' ? a.uuid : null} />
               <div className="acct-info">
                 <div className="acct-name">{a.username}</div>
                 <span className={`acct-badge ${a.kind === 'microsoft' ? 'ms' : 'offline'}`}>
@@ -427,8 +448,8 @@ export default function AccountPage({ accounts, settings, activeAccount, refresh
               <div className="confirm-title">Offline account</div>
               <button className="icon-btn" onClick={closeOffline}><IconX size={17} /></button>
             </div>
-            <div className="confirm-text" style={{ textAlign: 'left' }}>Play without a Microsoft sign-in. No skins, capes or Realms, just a name.</div>
-            <div className="field" style={{ marginTop: 14, marginBottom: 0 }}>
+            <div className="confirm-text" style={{ textAlign: 'left' }}>Pick any name. Add a password to use cosmetics and friends, or leave it empty to only play.</div>
+            <div className="field stack" style={{ marginTop: 14, marginBottom: 0 }}>
               <input
                 className="input"
                 value={offlineName}
@@ -436,12 +457,12 @@ export default function AccountPage({ accounts, settings, activeAccount, refresh
                 placeholder="Username, e.g. Steve_2024"
                 maxLength={16}
                 autoFocus
-                onKeyDown={(e) => { if (e.key === 'Enter') addOffline() }}
               />
+              <PasswordFields value={password} onChange={setPassword} />
             </div>
             <div className="confirm-actions">
               <button className="btn" onClick={closeOffline}>Cancel</button>
-              <button className="btn btn-primary" onClick={addOffline} disabled={offlineBusy || offlineName.trim().length < 3}>
+              <button className="btn btn-primary" onClick={addOffline} disabled={offlineBusy || offlineName.trim().length < 3 || Boolean(password.a || password.b) && !passwordReady(password)}>
                 {offlineBusy ? <span className="mini-spinner" /> : <IconPlus size={14} />} Add account
               </button>
             </div>

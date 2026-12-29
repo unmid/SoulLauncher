@@ -1,0 +1,49 @@
+<!doctype html>
+<script type="module">
+  import { modelPictures } from '/src/cosmetics.js'
+  const CELL = 128, COLS = 12
+  const load = (src) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = src })
+  window.pictures = async () => {
+    const { items, sprites, badges } = await (await fetch('/cosmetics/catalog.json')).json()
+    const models = modelPictures(items)
+    const [spriteSheet, badgeSheet] = await Promise.all([load('/cosmetics/sprites.png'), load('/cosmetics/badges.png')])
+    const sheet = document.createElement('canvas')
+    sheet.width = CELL * COLS
+    sheet.height = CELL * Math.ceil(items.length / COLS)
+    const g = sheet.getContext('2d')
+    for (const [n, item] of items.entries()) {
+      g.save()
+      g.translate((n % COLS) * CELL, Math.floor(n / COLS) * CELL)
+      if (item.slot === 'cape') {
+        const img = await load('/cosmetics/' + item.tex)
+        const u = img.width / 22
+        g.beginPath()
+        g.roundRect(26, 3, 76, 122, 4)
+        g.clip()
+        g.drawImage(img, u, u, 10 * u, 16 * u, 26, 3, 76, 122)
+      } else if (item.slot === 'badge') {
+        g.imageSmoothingEnabled = false
+        g.drawImage(badgeSheet, item.badge * 8, 0, 8, 8, 24, 24, 80, 80)
+      } else if (item.slot === 'aura') {
+        g.imageSmoothingEnabled = false
+        const { colors, sprite } = item.aura
+        const spots = [[64, 58, 44], [32, 30, 30], [98, 34, 26], [28, 92, 24], [96, 96, 32], [62, 14, 18], [62, 110, 18]]
+        for (const [i, [x, y, s]] of spots.entries()) {
+          const one = document.createElement('canvas')
+          one.width = one.height = 8
+          const o = one.getContext('2d')
+          o.drawImage(spriteSheet, sprite * 8, 0, 8, 8, 0, 0, 8, 8)
+          o.globalCompositeOperation = 'source-in'
+          o.fillStyle = colors[i % colors.length]
+          o.fillRect(0, 0, 8, 8)
+          g.globalAlpha = s > 28 ? 1 : 0.7
+          g.drawImage(one, x - s / 2, y - s / 2, s, s)
+        }
+      } else {
+        g.drawImage(await load(models[item.id]), 2, 2, 124, 124)
+      }
+      g.restore()
+    }
+    return sheet.toDataURL('image/png')
+  }
+</script>

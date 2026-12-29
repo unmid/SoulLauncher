@@ -1,4 +1,4 @@
-import { Component, useEffect, useRef, useState } from 'react'
+import { Component, lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, openFileDialog } from './api.js'
 import {
   IconRocket, IconPlay, IconCheck, IconPlus, IconDownload,
@@ -6,25 +6,8 @@ import {
 } from './icons.jsx'
 import { stageText } from './App.jsx'
 
-const WALLPAPERS = ['./wallpapers/w1.png', './wallpapers/w2.png', './wallpapers/w3.png', './wallpapers/w4.png']
+const Me = lazy(() => import('./Me.jsx'))
 const BUSY_STAGES = ['mods', 'loader', 'version', 'files', 'java', 'launching']
-
-function HomeBackground({ enabled }) {
-  const [index, setIndex] = useState(0)
-  useEffect(() => {
-    if (!enabled) return
-    const t = setInterval(() => setIndex((i) => (i + 1) % WALLPAPERS.length), 32000)
-    return () => clearInterval(t)
-  }, [enabled])
-  if (!enabled) return null
-  return (
-    <div className="home-bg" aria-hidden="true">
-      {WALLPAPERS.map((src, i) => (
-        <div key={src} className={`home-bg-img ${i === index ? 'show' : ''}`} style={{ backgroundImage: `url(${src})` }} />
-      ))}
-          </div>
-  )
-}
 
 function SpacePicker({ spaces, selectedSpace, onSelect, onNew }) {
   const [open, setOpen] = useState(false)
@@ -158,12 +141,14 @@ function SoulClientCard({ spaces, onInstalled, notify }) {
     <section className="soul-card">
       <span className="soul-card-logo"><SpaceIcon name="soul" size={40} /></span>
       <span className="soul-card-text">
-        <span className="soul-card-title">Soul Client</span>
+        <span className="soul-card-title">Soul Client {chosen.mcVersion}</span>
         <span className="soul-card-sub">{chosen.notes}</span>
       </span>
-      <select className="soul-card-select" value={pick || ''} onChange={(e) => setPick(e.target.value)} disabled={busy} aria-label="Minecraft version">
-        {builds.map((b) => <option key={b.id} value={b.id}>Minecraft {b.mcVersion}</option>)}
-      </select>
+      {builds.length > 1 && (
+        <select className="soul-card-select" value={pick || ''} onChange={(e) => setPick(e.target.value)} disabled={busy} aria-label="Minecraft version">
+          {builds.map((b) => <option key={b.id} value={b.id}>Minecraft {b.mcVersion}</option>)}
+        </select>
+      )}
       <button className="btn btn-primary" onClick={install} disabled={busy || !pick}>
         {busy ? <span className="mini-spinner" /> : <><IconDownload size={16} /> Download</>}
       </button>
@@ -183,7 +168,7 @@ function cmpVersion(a, b) {
 
 const isSoulSpace = (s) => s.icon === 'soul' || (s.mods || []).some((m) => String(m.projectId || '').startsWith('soul:'))
 
-export default function HomePage({ settings, spaces, selectedSpace, selectSpace, play, progress, openWizard, refreshSpaces, notify }) {
+export default function HomePage({ spaces, selectedSpace, selectSpace, play, progress, openWizard, refreshSpaces, notify, social, activeAccount, navigate }) {
   const [packBusy, setPackBusy] = useState(false)
   const importModpack = async () => {
     try {
@@ -211,7 +196,6 @@ export default function HomePage({ settings, spaces, selectedSpace, selectSpace,
 
   return (
     <div className="page-full">
-      <HomeBackground enabled={settings?.wallpapers !== false} />
       <div className="page-inner home-content">
         {spaces.length === 0 ? (
           <section className="hero-card hero-empty-card">
@@ -230,6 +214,8 @@ export default function HomePage({ settings, spaces, selectedSpace, selectSpace,
         ) : null}
 
         <SoulClientCard spaces={spaces} notify={notify} onInstalled={(id) => { refreshSpaces(); safeSelect(id) }} />
+
+        {spaces.length > 0 && <Suspense fallback={null}><Me social={social} activeAccount={activeAccount} navigate={navigate} /></Suspense>}
 
         <div className="home-dock">
           {spaces.length > 0 ? (

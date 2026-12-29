@@ -58,6 +58,28 @@ pub struct Settings {
     #[serde(default = "default_rd")]
     pub optimize_render_distance: u32,
 
+    // --- cosmetics and friends ---------------------------------------------------
+    /// Off until the player turns it on: it shows their card to others.
+    #[serde(default)]
+    pub social_on: bool,
+    /// Others see my cosmetics.
+    #[serde(default = "default_true")]
+    pub social_share_look: bool,
+    /// I see the cosmetics of others.
+    #[serde(default = "default_true")]
+    pub social_show_others: bool,
+    /// Friends see when I'm online.
+    #[serde(default = "default_true")]
+    pub social_show_online: bool,
+    #[serde(default = "default_true")]
+    pub social_accept_requests: bool,
+    /// Windows notifications while the launcher is in the background.
+    #[serde(default = "default_true")]
+    pub social_notify: bool,
+    /// Friends see the server, game and scores.
+    #[serde(default = "default_true")]
+    pub social_share_activity: bool,
+
     /// Remote content (home page + server list) URLs.
     #[serde(default = "default_remote_base")]
     pub remote_base: String,
@@ -67,7 +89,7 @@ pub struct Settings {
 }
 
 fn default_accent() -> String {
-    "#e6e6e6".into()
+    "#edb94a".into()
 }
 fn default_music_volume() -> f32 {
     0.35
@@ -100,6 +122,13 @@ impl Default for Settings {
             optimize_auto: false,
             auto_update_mods: true,
             optimize_render_distance: default_rd(),
+            social_on: false,
+            social_share_look: true,
+            social_show_others: true,
+            social_show_online: true,
+            social_accept_requests: true,
+            social_notify: true,
+            social_share_activity: true,
             remote_base: default_remote_base(),
             selected_space_id: None,
         }

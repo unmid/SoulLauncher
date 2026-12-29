@@ -1,14 +1,21 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
-import { ACCENTS, accentInk, currentAccent } from './theme.js'
-import { api, avatarUrl } from './api.js'
-import { IconMusic, IconPlay, IconUser, IconSun, IconMoon, IconHome, IconLayers, IconServer, IconGear } from './icons.jsx'
+import { accentInk, currentAccent } from './theme.js'
+import { Face } from './Face.jsx'
+import { api, NO_SOCIAL } from './api.js'
+import Background from './Background.jsx'
+import { address } from './friends.js'
+import { CAN_UPDATE, findUpdate, installUpdate } from './updater.js'
+import { IconMusic, IconPlay, IconUser, IconSun, IconMoon, IconHome, IconLayers, IconServer, IconGear, IconCape, IconPlayers } from './icons.jsx'
 
 // Each page lives in its own chunk; they're all prefetched right after the
 // first paint, so switching pages later is instant and seamless.
+const Popups = lazy(() => import('./Popups.jsx'))
 const HomePage = lazy(() => import('./HomePage.jsx'))
 const LibraryPage = lazy(() => import('./LibraryPage.jsx'))
 const ServersPage = lazy(() => import('./ServersPage.jsx'))
 const AccountPage = lazy(() => import('./AccountPage.jsx'))
+const LockerPage = lazy(() => import('./LockerPage.jsx'))
+const FriendsPage = lazy(() => import('./FriendsPage.jsx'))
 const SettingsPage = lazy(() => import('./SettingsPage.jsx'))
 const SpaceWizard = lazy(() => import('./SpaceWizard.jsx'))
 
@@ -18,6 +25,8 @@ const NAV = [
   { id: 'library', label: 'Library', icon: 'grid' },
   { id: 'servers', label: 'Servers', icon: 'list' },
   { section: 'You' },
+  { id: 'locker', label: 'Locker', icon: 'cape' },
+  { id: 'friends', label: 'Friends', icon: 'players' },
   { id: 'account', label: 'Account', icon: 'user' },
   { id: 'settings', label: 'Settings', icon: 'tune' },
 ]
@@ -26,6 +35,8 @@ const NAV_ICONS = {
   home: IconHome,
   grid: IconLayers,
   list: IconServer,
+  cape: IconCape,
+  players: IconPlayers,
   user: IconUser,
   tune: IconGear,
 }
@@ -34,6 +45,8 @@ const PAGE_TITLES = {
   home: 'Home',
   library: 'Library',
   servers: 'Servers',
+  locker: 'Locker',
+  friends: 'Friends',
   account: 'Account',
   settings: 'Settings',
 }
@@ -55,9 +68,10 @@ async function loadMusicList() {
 }
 const BROWSER_SETTINGS = {
   ramGb: 4, closeOnPlay: true,
-  extraJvmArgs: '', activeAccountId: null, theme: 'dark', accent: '#e6e6e6', autoUpdateMods: true,
+  extraJvmArgs: '', activeAccountId: null, theme: 'dark', accent: '#edb94a', autoUpdateMods: true,
   music: false, musicVolume: 0.35, animations: true, wallpapers: true, optimizeMode: 'off',
   optimizeAuto: false, optimizeRenderDistance: 10, selectedSpaceId: null,
+  socialOn: false, socialShareLook: true, socialShowOthers: true, socialShowOnline: true, socialAcceptRequests: true, socialNotify: true, socialShareActivity: true,
 }
 const DESKTOP_RUNTIME = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__)
 
@@ -70,6 +84,8 @@ export default function App() {
   const [page, setPage] = useState('home')
   const [progress, setProgress] = useState({})
   const [wizardState, setWizardState] = useState(null)
+  const [social, setSocial] = useState(NO_SOCIAL)
+  const [giftTo, setGiftTo] = useState('')
   const [toasts, setToasts] = useState([])
   const toastId = useRef(0)
   const musicRef = useRef(null)
@@ -139,33 +155,54 @@ export default function App() {
     import('./LibraryPage.jsx')
     import('./ServersPage.jsx')
     import('./AccountPage.jsx')
+    import('./LockerPage.jsx')
+    import('./FriendsPage.jsx')
     import('./SettingsPage.jsx')
     import('./SpaceWizard.jsx')
     import('./ModsBrowser.jsx')
   }, [ready])
 
-  // ---- automatic updates ---------------------------------------------------
-  // Releases are published to GitHub as version tags; the updater applies the
-  // latest release in place so users never reinstall the app manually.
+  // ---- cosmetics and friends -----------------------------------------------
   useEffect(() => {
-    // The portable exe must not update itself: the updater runs the installer.
-    if (!ready || !DESKTOP_RUNTIME || import.meta.env.VITE_PORTABLE) return undefined
+    let stop = null
     let cancelled = false
-    ;(async () => {
+    api.onSocial(setSocial, (t) => notify(t.text ? `${t.title}: ${t.text}` : t.title))
+      .then((s) => { if (cancelled) s(); else stop = s }).catch(() => {})
+    return () => { cancelled = true; stop?.() }
+  }, [notify])
+
+  // A changed account or switch shows at once, without waiting for the next event.
+  useEffect(() => {
+    if (ready) api.socialState().then(setSocial).catch(() => {})
+  }, [ready, accounts, settings?.activeAccountId, settings?.socialOn])
+
+  // The game can switch accounts too.
+  useEffect(() => {
+    let stop = null
+    let cancelled = false
+    api.onAccounts(() => { refreshSettings(); refreshAccounts() }).then((s) => { if (cancelled) s(); else stop = s }).catch(() => {})
+    return () => { cancelled = true; stop?.() }
+  }, [refreshSettings, refreshAccounts])
+
+  // ---- automatic updates ---------------------------------------------------
+  // At start and every few hours: the new version replaces this one and opens
+  // again by itself. Never while a game runs or downloads.
+  const busyRef = useRef(false)
+  busyRef.current = Object.keys(progress).length > 0
+  useEffect(() => {
+    if (!ready || !CAN_UPDATE) return undefined
+    const look = async () => {
       try {
-        const { check } = await import('@tauri-apps/plugin-updater')
-        const update = await check()
-        if (!update || cancelled) return
-        notify(`Downloading Soul Launcher v${update.version}…`)
-        await update.downloadAndInstall()
-        if (cancelled) return
-        notify(`Updated to v${update.version}, restarting…`)
-        const { relaunch } = await import('@tauri-apps/plugin-process')
-        await relaunch()
-      } catch { /* offline, dev build or unsigned bundle — stay silent */ }
-    })()
-    return () => { cancelled = true }
-  }, [ready]) // eslint-disable-line react-hooks/exhaustive-deps
+        const update = busyRef.current ? null : await findUpdate()
+        if (!update || busyRef.current) return
+        notify(`Updating to v${update.version}. Soul Launcher opens again by itself.`)
+        await installUpdate(update)
+      } catch { /* offline or a dev build: the next look tries again */ }
+    }
+    look()
+    const timer = setInterval(look, 3 * 60 * 60 * 1000)
+    return () => clearInterval(timer)
+  }, [ready, notify])
 
   // Desktop shortcuts (`Soul - <name>.lnk`) start the app with `--space <id>`:
   // select that Space and launch it immediately, skipping manual selection.
@@ -188,8 +225,10 @@ export default function App() {
   // ---- theming -----------------------------------------------------------
   useEffect(() => {
     if (!settings) return
-    let accent = currentAccent(settings.accent)
-    if (accent === ACCENTS[0][0] && settings.theme === 'light') accent = '#1c1c1e'
+    const accent = currentAccent(settings.accent)
+    // Gold and white are hard to read as text on light pages.
+    const dark = settings.theme === 'light' && { '#edb94a': '#8a5f0c', '#e6e6e7': '#1c1c1e' }[accent]
+    document.documentElement.style.setProperty('--accent-text', dark || accent)
     document.documentElement.style.setProperty('--accent', accent)
     document.documentElement.style.setProperty('--accent-ink', accentInk(accent))
     document.documentElement.classList.toggle('no-anim', settings.animations === false)
@@ -203,15 +242,6 @@ export default function App() {
     const v = Number(settings?.musicVolume)
     return Number.isFinite(v) && v > 0 ? Math.min(1, v) : 0.35
   }
-
-  useEffect(() => {
-    if (!settings) return
-    if (settings.music === false) {
-      stopMusic()
-      return
-    }
-    if (!musicRef.current) startMusic()
-  }, [settings?.music]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Live volume slider — retarget whatever is playing right now.
   useEffect(() => {
@@ -254,21 +284,15 @@ export default function App() {
     musicRef.current = audio
   }
   function skipMusic() {
-    if (!settings || settings.music === false) return
-    playNext()
+    if (musicRef.current) playNext()
   }
   function stopMusic() {
     const a = musicRef.current
     if (!a) return
     a.onended = null
     musicRef.current = null
+    setNowPlaying('')
     fade(a, 0, 600, () => { a.pause(); a.src = '' })
-  }
-  function duckMusic() {
-    if (musicRef.current) fade(musicRef.current, 0, 500)
-  }
-  function unduckMusic() {
-    if (musicRef.current && settings?.music !== false) fade(musicRef.current, musicVolume(), 1000)
   }
   function fade(a, target, ms, done) {
     const start = a.volume
@@ -281,8 +305,13 @@ export default function App() {
     }
     requestAnimationFrame(tick)
   }
-  const musicCtl = useRef({ duck: duckMusic, unduck: unduckMusic })
-  musicCtl.current = { duck: duckMusic, unduck: unduckMusic }
+  // Music and moving scenes are off, not paused, from the click on Play until the game closes.
+  const playing = Object.values(progress).some((p) => p.stage === 'launching' || p.stage === 'running')
+  useEffect(() => {
+    if (!settings) return
+    if (playing || settings.music === false) stopMusic()
+    else startMusic()
+  }, [playing, settings?.music]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- launch progress -----------------------------------------------------
   useEffect(() => {
@@ -351,7 +380,6 @@ export default function App() {
       if (p.stage === 'error') notify(p.message, 'error')
       if (p.stage === 'running') {
         notify('Game started', 'ok')
-        musicCtl.current.duck()
         refreshSpaces()
         if (settings?.closeOnPlay !== false) {
           import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().hide()).catch(() => {})
@@ -359,7 +387,6 @@ export default function App() {
       }
       if (p.stage === 'stopped') {
         if (/crashed/i.test(p.message || '')) notify(p.message, 'error')
-        musicCtl.current.unduck()
         refreshSpaces()
         import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().show().then(() => getCurrentWindow().setFocus())).catch(() => {})
       }
@@ -376,7 +403,7 @@ export default function App() {
     const active = accounts.find((a) => a.id === settings?.activeAccountId)
     if (active && active.kind === 'microsoft') {
       api.validateAccount(active.id).then((st) => {
-        if (!st.ok) notify('Sign-in check: ' + st.message, 'error')
+        if (!st.ok) notify(st.message, 'error')
       }).catch(() => {})
     }
   }, [accounts, settings?.activeAccountId, notify])
@@ -401,6 +428,17 @@ export default function App() {
         delete copy[space.id]
         return copy
       })
+      notify(String(e), 'error')
+    }
+  }
+
+  /** A friend's invite: the open game goes there, or the selected Space starts. */
+  const join = async (friend) => {
+    try {
+      const said = await api.socialAct({ do: 'join', uuid: friend.uuid })
+      if (said) notify(said)
+      else if (selectedSpace) play(selectedSpace, address(friend.invite))
+    } catch (e) {
       notify(String(e), 'error')
     }
   }
@@ -433,12 +471,13 @@ export default function App() {
 
   const pageProps = {
     settings, spaces, accounts, activeAccount, selectedSpace, progress,
-    play, notify, refreshSpaces, refreshAccounts, refreshSettings,
-    saveSettings, navigate, openWizard: setWizardState, selectSpace,
+    social, play, join, notify, refreshSpaces, refreshAccounts, refreshSettings,
+    saveSettings, navigate, openWizard: setWizardState, selectSpace, giftTo, setGiftTo,
   }
 
   return (
-    <div className="app">
+    <div className={`app ${settings.wallpapers !== false ? 'with-scene' : ''} on-${page}`}>
+      <Background on={settings.wallpapers !== false && !playing} still={settings.animations === false} />
       <aside className="sidenav">
         <div className="sidenav-brand" onClick={() => navigate('home')} title="Soul Launcher">
           <span className="brand-badge"><img src="./icons/logo.png" width="26" height="26" alt="Soul Launcher" draggable={false} /></span>
@@ -459,6 +498,7 @@ export default function App() {
                 >
                   <span className="nav-ic"><span className="nav-ic-svg">{NavIcon && <NavIcon size={22} />}</span></span>
                   <span>{item.label}</span>
+                  {item.id === 'friends' && social.requests.length > 0 && <span className="nav-count">{social.requests.length}</span>}
                 </button>
               )
             })()
@@ -495,7 +535,7 @@ export default function App() {
           <button className="sidenav-account" onClick={() => navigate('account')} title="Accounts">
             {activeAccount ? (
               <>
-                <img src={avatarUrl(activeAccount.username, 60)} alt="" draggable={false} />
+                <Face name={activeAccount.username} uuid={activeAccount.kind === 'microsoft' ? activeAccount.uuid : null} size={60} />
                 <span className="sa-text">
                   <span className="sa-name">{activeAccount.username}</span>
                   <span className="sa-sub">{activeAccount.kind === 'microsoft' ? 'Microsoft' : 'Offline'}</span>
@@ -522,6 +562,8 @@ export default function App() {
             {page === 'home' && <HomePage {...pageProps} selectedSpace={selectedSpace} />}
             {page === 'library' && <LibraryPage {...pageProps} />}
             {page === 'servers' && <ServersPage {...pageProps} />}
+            {page === 'locker' && <LockerPage {...pageProps} />}
+            {page === 'friends' && <FriendsPage {...pageProps} />}
             {page === 'account' && <AccountPage {...pageProps} />}
             {page === 'settings' && <SettingsPage {...pageProps} />}
           </Suspense>
@@ -542,6 +584,8 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      <Suspense fallback={null}><Popups social={social} join={join} notify={notify} onSpace={onSpaceCreated} quiet={page === 'friends'} /></Suspense>
 
       <div className="toast-stack">
         {toasts.map((t) => (

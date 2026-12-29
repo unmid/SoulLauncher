@@ -56,10 +56,9 @@ async fn try_get(http: &reqwest::Client, url: &str, token: bool) -> Result<Strin
 }
 
 /// Fetch a file from the SoulLauncher repo. Tries, in order:
-///   1. the GitHub Contents API with the baked-in token (if present),
-///   2. the same API unauthenticated (the repo is public),
-///   3. raw.githubusercontent.com with a cache-busting query,
-///   4. the last disk cache (offline).
+///   1. raw.githubusercontent.com with a cache-busting query,
+///   2. the GitHub Contents API, which allows only 60 requests an hour,
+///   3. the last disk cache (offline).
 ///
 /// Every successful network fetch refreshes the disk cache, so the live
 /// content always wins and the cache can never hide newer updates.
@@ -72,15 +71,9 @@ pub async fn fetch_updater_file(
     let api_url = format!("{REPO_BASE}/{file}");
     let raw_url = format!("{RAW_BASE}/{file}?cb={}", now_ms());
 
-    let mut result: Option<String> = None;
-    if !UPDATER_TOKEN.is_empty() {
-        result = try_get(http, &api_url, true).await.ok();
-    }
+    let mut result = try_get(http, &raw_url, false).await.ok();
     if result.is_none() {
-        result = try_get(http, &api_url, false).await.ok();
-    }
-    if result.is_none() {
-        result = try_get(http, &raw_url, false).await.ok();
+        result = try_get(http, &api_url, !UPDATER_TOKEN.is_empty()).await.ok();
     }
 
     match result {

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { LOADER_META, LOADER_COLORS, LoaderMark, SpaceIcon, IconPlay, IconEdit, IconCopy, IconFolder, IconClock, IconShare, IconMore, IconWarn, IconExternal, IconTrash, IconRefresh } from './icons.jsx'
+import { LOADER_META, LOADER_COLORS, LoaderMark, SpaceIcon, IconPlay, IconEdit, IconCopy, IconFolder, IconClock, IconShare, IconMore, IconWarn, IconExternal, IconTrash, IconRefresh, IconUpload } from './icons.jsx'
 import { api, saveFileDialog } from './api.js'
 import { progressDetail } from './App.jsx'
 import { useExit } from './useExit.js'
+import { FriendList, Sheet } from './Gifts.jsx'
 
 export function progressPercent(p) {
   if (!p || !p.total || p.total === 0) return null
@@ -12,11 +13,13 @@ export function progressPercent(p) {
 
 const BUSY_STAGES = ['mods', 'loader', 'version', 'files', 'java', 'launching']
 
-export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, onDeleted, notify, draggable = false }) {
+export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, onDeleted, notify, social, draggable = false }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuAnchor, setMenuAnchor] = useState(null)
   const menuButtonRef = useRef(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [sharing, setSharing] = useState(false)
+  const [sending, setSending] = useState(false)
   const { closing: confirmClosing, close: closeConfirm } = useExit(() => setConfirmDelete(false))
   const meta = LOADER_META[space.loader] || LOADER_META.vanilla
   const Mark = LoaderMark[space.loader] || LoaderMark.vanilla
@@ -33,9 +36,9 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
     const updateAnchor = () => {
       const rect = menuButtonRef.current?.getBoundingClientRect()
       if (!rect) return
-      const width = 198
+      const width = 214
       const gutter = 10
-      const heightEstimate = 285
+      const heightEstimate = 325
       const roomBelow = window.innerHeight - rect.bottom
       const left = Math.max(gutter, Math.min(rect.right - width, window.innerWidth - width - gutter))
       const top = roomBelow < heightEstimate && rect.top > roomBelow
@@ -97,10 +100,22 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
         filters: [{ name: 'Soul Space', extensions: ['json'] }],
       })
       if (!path) return
-      await api.exportSpace(space.id, path)
-      notify('Space exported')
+      const left = await api.exportSpace(space.id, path)
+      notify(left?.length ? `Space exported without ${left.length} files that aren’t on Modrinth: ${left.join(', ')}` : 'Space exported')
     } catch (e) {
       notify(String(e), 'error')
+    }
+  }
+
+  const shareWith = async (friend) => {
+    setSending(true)
+    try {
+      notify(await api.socialAct({ do: 'share', uuid: friend.uuid, space: space.id }))
+      setSharing(false)
+    } catch (e) {
+      notify(String(e), 'error')
+    } finally {
+      setSending(false)
     }
   }
 
@@ -174,7 +189,8 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
               {(counts.mod > 0) && <button onClick={updateMods} disabled={busy || running}><IconRefresh size={16} /> Update mods</button>}
               <button onClick={pinToDesktop}><IconExternal size={16} /> Pin to Desktop</button>
               <button onClick={duplicate}><IconCopy size={16} /> Duplicate</button>
-              <button onClick={exportSpace}><IconShare size={16} /> Export</button>
+              {social?.phase === 'online' && <button onClick={() => { setMenuOpen(false); setSharing(true) }}><IconShare size={16} /> Share with a friend</button>}
+              <button onClick={exportSpace}><IconUpload size={16} /> Export to a file</button>
               <button onClick={openFolder}><IconFolder size={16} /> Open folder</button>
               <button className="danger" onClick={() => { setMenuOpen(false); setConfirmDelete(true) }}><IconTrash size={16} /> Delete</button>
             </div>
@@ -227,6 +243,13 @@ export default function SpaceCard({ space, progress, onPlay, onEdit, onChanged, 
           <span className="space-stage-text">{friendlyStage(progress)}</span>
           {progress.stage === 'files' && pct != null && <span className="space-stage-pct">{pct}%</span>}
         </div>
+      )}
+
+      {sharing && (
+        <Sheet title={`Share “${space.name}”`} onClose={() => setSharing(false)}>
+          <p className="field-hint">Your friend gets the list of mods and their launcher downloads them. Your worlds stay on your PC.</p>
+          <FriendList friends={social.friends} busy={sending} onPick={shareWith} note={(f) => (f.status ? { text: 'Online' } : { text: 'Offline', off: true })} />
+        </Sheet>
       )}
 
       {confirmDelete && createPortal(

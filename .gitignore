@@ -35,3 +35,9 @@
 
 # Soul Client pack build cache
 client/soul-client/.jar-cache/
+
+# Epic Online Services SDK, not ours to publish as source
+/src-tauri/eos/*.dll
+
+# Full-size anime originals: not ours to hand out, only the capes made from them are needed
+scripts/art/anime/

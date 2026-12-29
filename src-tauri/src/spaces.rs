@@ -280,6 +280,10 @@ pub struct ExportedSpace {
     pub mods: Vec<ExportMod>,
     #[serde(default)]
     pub ram_gb: Option<u32>,
+    /// Minecraft version of the Soul Client this Space is made of. The mods
+    /// are then only what was added to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul: Option<String>,
 }
 
 fn default_loader() -> String {
@@ -334,7 +338,43 @@ pub fn export_space_json(space: &Space) -> ExportedSpace {
             })
             .collect(),
         ram_gb: space.ram_gb,
+        soul: None,
     }
+}
+
+/// Like `export_space_json`, and also finds mods that came with a modpack or
+/// from a file: Modrinth knows them by their content. Second: titles of what
+/// can't be passed on.
+pub async fn shared(http: &reqwest::Client, root: &PathBuf, space: &Space) -> (ExportedSpace, Vec<String>) {
+    use sha1::{Digest, Sha1};
+    let mut e = export_space_json(space);
+    e.name = e.name.chars().take(32).collect();
+    e.soul = space.mods.iter().find_map(|m| m.project_id.strip_prefix("soul:")?.split(':').next().map(String::from));
+    let mut unknown: Vec<(String, &SpaceMod)> = vec![];
+    for m in space.mods.iter().filter(|m| m.project_id.starts_with("local:")) {
+        let file = crate::content::content_dir(root, &space.id, &m.kind, m.world.as_deref()).join(&m.file_name);
+        let bytes = tokio::fs::read(file).await.unwrap_or_default();
+        unknown.push((crate::download::hex(&Sha1::digest(bytes)), m));
+    }
+    if unknown.is_empty() {
+        return (e, vec![]);
+    }
+    let hashes: Vec<String> = unknown.iter().map(|(h, _)| h.clone()).collect();
+    let found = crate::content::modrinth_by_hash(http, &hashes).await.unwrap_or_default();
+    let mut left = vec![];
+    for (hash, m) in unknown {
+        match found.get(&hash) {
+            Some(b) if e.mods.iter().any(|x| x.project_id == b.project_id) => {}
+            Some(b) => e.mods.push(ExportMod {
+                source: "modrinth".into(),
+                project_id: b.project_id.clone(),
+                title: m.title.trim_end_matches(".jar").trim_end_matches(".zip").chars().take(80).collect(),
+                kind: m.kind.clone(),
+            }),
+            None => left.push(m.title.clone()),
+        }
+    }
+    (e, left)
 }
 
 /// Strict sanitization: only known-safe values make it through.
@@ -355,6 +395,9 @@ pub fn validate_import(raw: &str) -> Result<ExportedSpace, String> {
     ok_version(&e.mc_version)?;
     if let Some(lv) = &e.loader_version {
         ok_version(lv)?;
+    }
+    if let Some(v) = &e.soul {
+        ok_version(v)?;
     }
     if !e.icon.is_empty() && e.icon.chars().count() > 24 {
         return Err("Icon looks wrong".into());

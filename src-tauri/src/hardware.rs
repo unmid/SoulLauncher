@@ -32,6 +32,39 @@ pub fn has_vulkan() -> bool {
     windows.join("System32").join("vulkan-1.dll").exists()
 }
 
+/// Sodium refuses to start with the Intel drivers for 3rd and 4th generation
+/// chips before 10.18.10.5161, and hangs when its check is skipped.
+/// Looked up once, and only where such a driver is installed at all.
+pub fn intel_driver_too_old_for_sodium() -> bool {
+    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    #[cfg(windows)]
+    return *OLD.get_or_init(|| {
+        let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| "C:/Windows".into());
+        if !windows.join("System32").join("ig7icd64.dll").exists() {
+            return false;
+        }
+        let script = "Get-CimInstance Win32_VideoController | ForEach-Object { $_.PNPDeviceID + ' ' + $_.DriverVersion }";
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd.output().is_ok_and(|out| old_intel_only(&String::from_utf8_lossy(&out.stdout)))
+    });
+    #[cfg(not(windows))]
+    *OLD.get_or_init(|| false)
+}
+
+/// One graphics card per line: device id and driver version. With a second
+/// card from AMD or NVIDIA the game most likely runs on that one.
+fn old_intel_only(cards: &str) -> bool {
+    let cards = cards.to_uppercase();
+    let old = |l: &str| {
+        let build = l.rsplit_once(" 10.18.10.").and_then(|(_, b)| b.trim().parse::<u32>().ok());
+        l.contains("VEN_8086") && build.is_some_and(|b| b < 5161)
+    };
+    cards.lines().any(old) && !cards.contains("VEN_10DE") && !cards.contains("VEN_1002")
+}
+
 pub fn scan() -> HardwareInfo {
     let mut info = HardwareInfo {
         cpu_name: String::new(),
@@ -224,6 +257,16 @@ mod tests {
         apply_preset(&dir, "balanced", 6, "1.8.9", false).unwrap();
         assert!(read().contains("renderDistance:6"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_intel_drivers_are_recognized() {
+        let intel = |v: &str| format!("PCI\\VEN_8086&DEV_0152&SUBSYS_01 {v}\r\n");
+        assert!(old_intel_only(&intel("10.18.10.4252")));
+        assert!(!old_intel_only(&intel("10.18.10.5161")));
+        assert!(!old_intel_only(&intel("31.0.101.2111")));
+        assert!(!old_intel_only(&(intel("10.18.10.4252") + "PCI\\VEN_10DE&DEV_1C82 32.0.15.6094\r\n")));
+        assert!(!old_intel_only(""));
     }
 
     #[test]

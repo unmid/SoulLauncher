@@ -165,6 +165,9 @@ pub async fn check(
         });
     }
     d.duplicates();
+    if d.present().contains_key("sodium") && tokio::task::spawn_blocking(crate::hardware::intel_driver_too_old_for_sodium).await.unwrap_or(false) {
+        d.without_sodium();
+    }
     d.settle().await;
     d.raise_loader(space.loader_version.as_deref()).await;
     d.report.java = d.java();
@@ -418,6 +421,17 @@ impl Doctor<'_> {
         }
         for file in drop {
             self.turn_off(&file, "a newer build of it is also installed");
+        }
+    }
+
+    /// Sodium and what builds on it, on a PC whose graphics driver it refuses.
+    /// Like all switched off mods they get another chance at the next check.
+    fn without_sodium(&mut self) {
+        let is = |e: &Entry| self.metas(e).iter().any(|m| m.id == "sodium");
+        let needs = |e: &Entry| self.metas(e).iter().any(|m| m.needs.iter().any(|n| n.id == "sodium"));
+        let (own, others): (Vec<_>, Vec<_>) = self.entries.iter().filter(|e| is(e) || needs(e)).map(|e| (e.file.clone(), is(e))).partition(|x| x.1);
+        for (file, sodium) in own.into_iter().chain(others) {
+            self.turn_off(&file, if sodium { "the Intel graphics driver is too old for it, update the driver" } else { "it needs Sodium, and the Intel graphics driver is too old for that" });
         }
     }
 

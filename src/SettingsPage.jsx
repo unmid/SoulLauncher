@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, fmtBytes } from './api.js'
+import { CAN_UPDATE, findUpdate, installUpdate } from './updater.js'
 import {
   IconBrush, IconMusic, IconSparkle, IconLayers, IconGear, IconTrash, IconDisk, IconShield,
   IconSun, IconMoon, IconBolt, IconCpu, IconGpu, IconRam, IconCheck, IconUpdate, IconExternal,
-  IconInfo, IconGithub, IconDiscord, IconRefresh, IconSearch, IconDownload,
-} from './icons.jsx'
+  IconInfo, IconGithub, IconDiscord, IconRefresh, IconSearch, IconDownload, IconPlayers, IconCape, IconUser, IconGamepad } from './icons.jsx'
 import { ACCENTS, currentAccent } from './theme.js'
 
 const TABS = [
   { id: 'appearance', label: 'Appearance', icon: IconBrush },
   { id: 'performance', label: 'Performance', icon: IconBolt },
+  { id: 'online', label: 'Online', icon: IconPlayers },
   { id: 'storage', label: 'Storage', icon: IconDisk },
   { id: 'updates', label: 'Updates', icon: IconUpdate },
   { id: 'logs', label: 'Logs', icon: IconCpu },
@@ -65,9 +66,9 @@ function AppearanceTab({ settings, saveSettings }) {
 
       <section className="settings-card">
         <div className="settings-card-title"><IconSparkle size={16} /> Background</div>
-        <Toggle title="Home wallpapers" sub="Slideshow behind the Home page" value={settings.wallpapers !== false} onChange={(v) => set({ wallpapers: v })} icon={IconLayers} />
+        <Toggle title="Moving background" sub="Scenes behind the launcher. Off while a game runs" value={settings.wallpapers !== false} onChange={(v) => set({ wallpapers: v })} icon={IconLayers} />
         <Toggle title="Animations" sub="Turn off for an instant interface" value={settings.animations !== false} onChange={(v) => set({ animations: v })} icon={IconSparkle} />
-        <Toggle title="Background music" sub="Pauses while you play" value={settings.music !== false} onChange={(v) => set({ music: v })} icon={IconMusic} />
+        <Toggle title="Background music" sub="Off while a game runs" value={settings.music !== false} onChange={(v) => set({ music: v })} icon={IconMusic} />
         <div className="opt-toggle-row">
           <div className="toggle-left">
             <IconMusic size={16} />
@@ -254,6 +255,33 @@ function PerformanceTab({ settings, saveSettings, notify }) {
   )
 }
 
+/* ---- Online: cosmetics and friends ---------------------------------------------- */
+
+function OnlineTab({ settings, saveSettings, social, navigate }) {
+  const toggle = (key, title, sub, icon) => (
+    <Toggle title={title} sub={sub} value={!!settings[key]} onChange={(v) => saveSettings({ ...settings, [key]: v })} icon={icon} />
+  )
+  const signedOut = social.phase === 'signedOut'
+  return (
+    <>
+      <section className="settings-card">
+        {toggle('socialOn', 'Soul Online', signedOut ? 'Needs a Microsoft account, or an offline account with a password.' : 'Cosmetics and friends. Off: nothing about you is sent.', IconPlayers)}
+        {signedOut && <button className="btn btn-small" onClick={() => navigate('account')}>Open Account</button>}
+      </section>
+      {settings.socialOn && (
+        <section className="settings-card">
+          {toggle('socialShareLook', 'Show my cosmetics to others', 'Off: only you see them', IconCape)}
+          {toggle('socialShowOthers', 'Show cosmetics of others', 'Off gives a little more FPS on full servers', IconCape)}
+          {toggle('socialShowOnline', 'Show friends when I am online', 'Off: you always look offline', IconUser)}
+          {toggle('socialAcceptRequests', 'Friend requests', 'Off: nobody can send you one', IconPlayers)}
+          {toggle('socialShareActivity', 'Show friends what I play', 'Server, game, map and scores of your last games. Only friends get it', IconGamepad)}
+          {toggle('socialNotify', 'Windows notifications', 'Requests, invites and friends coming online, while the launcher is in the background', IconInfo)}
+        </section>
+      )}
+    </>
+  )
+}
+
 /* ---- Storage ------------------------------------------------------------------ */
 
 function StorageTab({ notify }) {
@@ -346,7 +374,6 @@ function UpdatesTab({ notify }) {
   const [info, setInfo] = useState(null)
   const [checking, setChecking] = useState(true)
   const [downloading, setDownloading] = useState(null) // {done,total} | null
-  const unlisten = useRef(null)
 
   const check = useCallback(async () => {
     setChecking(true)
@@ -359,29 +386,18 @@ function UpdatesTab({ notify }) {
     }
   }, [])
 
-  useEffect(() => {
-    check()
-    let cancelled = false
-    api.onUpdateProgress((p) => setDownloading({ done: p.done || 0, total: p.total || 0 }))
-      .then((u) => {
-        if (cancelled) { if (typeof u === 'function') u() } else { unlisten.current = u }
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-      if (unlisten.current) { unlisten.current(); unlisten.current = null }
-    }
-  }, [check])
+  useEffect(() => { check() }, [check])
 
   const runUpdate = async () => {
-    if (!info?.assetUrl) return
     setDownloading({ done: 0, total: 0 })
     try {
-      await api.downloadUpdate(info.assetUrl)
-      // the app exits on its own once the installer opens
+      const update = await findUpdate()
+      if (!update) throw new Error('The update is not ready yet, try again in a minute')
+      await installUpdate(update, setDownloading)
+      // the app closes, replaces itself and opens again
     } catch (e) {
       setDownloading(null)
-      notify(String(e), 'error')
+      notify(String(e?.message || e), 'error')
     }
   }
 
@@ -392,7 +408,7 @@ function UpdatesTab({ notify }) {
       <section className="settings-card update-card">
         <div className="settings-card-title"><IconUpdate size={16} /> Launcher updates</div>
         {checking ? (
-          <div className="loading-line"><span className="mini-spinner" /> Checking GitHub releases…</div>
+          <div className="loading-line"><span className="mini-spinner" /> Checking for updates…</div>
         ) : info?.error ? (
           <>
             <div className="update-title">Couldn't check for updates</div>
@@ -422,9 +438,9 @@ function UpdatesTab({ notify }) {
                     ? `Downloading: ${fmtBytes(downloading.done)} / ${fmtBytes(downloading.total)} (${pct}%)`
                     : 'Downloading update…'}
                 </div>
-                <div className="toggle-sub">Soul closes and the installer opens by itself when the download finishes.</div>
+                <div className="toggle-sub">Soul Launcher restarts by itself when it is done.</div>
               </div>
-            ) : info.assetUrl ? (
+            ) : CAN_UPDATE ? (
               <div className="confirm-actions update-actions">
                 <button className="btn btn-primary" onClick={runUpdate}>
                   <IconDownload size={17} /> Update to v{info.latest}
@@ -443,7 +459,7 @@ function UpdatesTab({ notify }) {
             <span className="update-good-icon"><IconCheck size={24} /></span>
             <div>
               <div className="update-title">You're on the latest version, v{info.current}</div>
-              <div className="toggle-sub">We'll tell you here the moment a new release drops on GitHub.</div>
+              <div className="toggle-sub">New versions install by themselves.</div>
             </div>
           </div>
         ) : null}
@@ -460,7 +476,7 @@ function UpdatesTab({ notify }) {
         <div className="settings-card-title">
           <img src="./icons/logo.png" width="20" height="20" alt="" draggable={false} /> About Soul Launcher
         </div>
-        <div className="toggle-sub">Soul Launcher v1.0.0 · built for fast, one-click modded Minecraft.</div>
+        <div className="toggle-sub">Soul Launcher {info?.current ? `v${info.current}` : ''} · built for fast, one-click modded Minecraft.</div>
         <div className="fork-note">
           <IconInfo size={14} />
           <span>
@@ -469,6 +485,10 @@ function UpdatesTab({ notify }) {
             share its official authentication service.
           </span>
         </div>
+        <p className="field-hint">
+          Paintings on capes: The Metropolitan Museum of Art, Open Access. Hatsune Miku: Crypton Future Media, INC. 2007,
+          piapro.net, CC BY-NC 3.0. Font: Poppins.
+        </p>
         <div className="confirm-actions update-actions">
           <button className="btn btn-secondary btn-small" onClick={() => api.openUrl('https://github.com/CesarGarza55/OpenLauncher')}>
             <IconGithub size={14} /> Upstream project
@@ -573,7 +593,7 @@ function LogsTab({ notify }) {
 
 /* ---- page ------------------------------------------------------------------------ */
 
-export default function SettingsPage({ settings, saveSettings, notify }) {
+export default function SettingsPage({ settings, saveSettings, notify, social, navigate }) {
   const [tab, setTab] = useState('appearance')
 
   // Other pages can ask for a specific tab ('settings:updates' etc).
@@ -604,6 +624,7 @@ export default function SettingsPage({ settings, saveSettings, notify }) {
         <div className="settings-body">
           {tab === 'appearance' && <AppearanceTab settings={settings} saveSettings={saveSettings} />}
           {tab === 'performance' && <PerformanceTab settings={settings} saveSettings={saveSettings} notify={notify} />}
+          {tab === 'online' && <OnlineTab settings={settings} saveSettings={saveSettings} social={social} navigate={navigate} />}
           {tab === 'storage' && <StorageTab notify={notify} />}
           {tab === 'updates' && <UpdatesTab notify={notify} />}
           {tab === 'logs' && <LogsTab notify={notify} />}
