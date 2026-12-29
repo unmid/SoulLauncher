@@ -1,12 +1,11 @@
 package dev.soulclient.pvp.ui;
 
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.render.platform.GlStateManager;
-import net.minecraft.client.render.vertex.BufferBuilder;
-import net.minecraft.client.render.vertex.DefaultVertexFormat;
-import net.minecraft.client.render.vertex.Tesselator;
-import net.minecraft.resource.Identifier;
-import org.lwjgl.opengl.GL11;
+import dev.soulclient.pvp.Mc;
+import dev.soulclient.pvp.SoulPvp;
+
+import javax.imageio.ImageIO;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Anti-aliased flat shapes: everything the Soul UI is made of. Coordinates are GUI units, colors ARGB. */
 public final class Draw {
@@ -26,10 +25,6 @@ public final class Draw {
 		}
 	}
 
-	static BufferBuilder buffer() {
-		return Tesselator.getInstance().getBuffer();
-	}
-
 	private static float scale = 2;
 
 	/** Physical pixels per unit for whatever is being drawn now (the HUD follows GUI scale, Soul screens use their own). */
@@ -41,43 +36,8 @@ public final class Draw {
 		scale = s;
 	}
 
-	static void setup() {
-		GlStateManager.enableBlend();
-		GlStateManager.blendFuncSeparate(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
-		GlStateManager.disableAlphaTest();
-		GlStateManager.disableCull();
-	}
-
-	/** State for Minecraft's own text renderer. */
-	public static void beginText() {
-		setup();
-		GlStateManager.enableTexture();
-		GlStateManager.enableAlphaTest();
-		GlStateManager.enableCull();
-	}
-
-	static void finish() {
-		GlStateManager.enableCull();
-		GlStateManager.enableAlphaTest();
-		GlStateManager.color4f(1, 1, 1, 1);
-	}
-
-	private static void begin(int mode) {
-		setup();
-		GlStateManager.disableTexture();
-		GlStateManager.shadeModel(GL11.GL_SMOOTH);
-		buffer().begin(mode, DefaultVertexFormat.POSITION_COLOR);
-	}
-
-	private static void end() {
-		Tesselator.getInstance().end();
-		GlStateManager.shadeModel(GL11.GL_FLAT);
-		GlStateManager.enableTexture();
-		finish();
-	}
-
 	private static void v(float x, float y, int c, float alpha) {
-		buffer().vertex(x, y, 0).color(c >> 16 & 255, c >> 8 & 255, c & 255, (int) ((c >>> 24) * alpha)).nextVertex();
+		Gl.v(x, y, c & 0xFFFFFF | (int) ((c >>> 24) * alpha) << 24);
 	}
 
 	public static void rect(float x, float y, float w, float h, int c) {
@@ -89,12 +49,12 @@ public final class Draw {
 		if ((a >>> 24) == 0 && (b >>> 24) == 0) {
 			return;
 		}
-		begin(GL11.GL_QUADS);
+		Gl.begin(Gl.QUADS);
 		v(x, y + h, vertical ? b : a, 1);
 		v(x + w, y + h, b, 1);
 		v(x + w, y, vertical ? a : b, 1);
 		v(x, y, a, 1);
-		end();
+		Gl.end();
 	}
 
 	public static void round(float x, float y, float w, float h, float r, int c) {
@@ -109,18 +69,18 @@ public final class Draw {
 		float px = 1f / scale;
 		r = Math.max(px, Math.min(r, Math.min(w, h) / 2));
 		int n = COS.length;
-		begin(GL11.GL_TRIANGLE_FAN);
+		Gl.begin(Gl.FAN);
 		v(x + w / 2, y + h / 2, mix(left, right, 0.5f), 1);
 		for (int i = 0; i <= n; i++) {
 			rim(x, y, w, h, r, i % n, 0, left, right, 1);
 		}
-		end();
-		begin(GL11.GL_QUAD_STRIP);
+		Gl.end();
+		Gl.begin(Gl.STRIP);
 		for (int i = 0; i <= n; i++) {
 			rim(x, y, w, h, r, i % n, 0, left, right, 1);
 			rim(x, y, w, h, r, i % n, px, left, right, 0);
 		}
-		end();
+		Gl.end();
 	}
 
 	/** Outline of a rounded rectangle, {@code t} units thick. */
@@ -134,12 +94,12 @@ public final class Draw {
 		float[] al = {0, 1, 1, 0};
 		int n = COS.length;
 		for (int k = 0; k < 3; k++) {
-			begin(GL11.GL_QUAD_STRIP);
+			Gl.begin(Gl.STRIP);
 			for (int i = 0; i <= n; i++) {
 				rim(x, y, w, h, r, i % n, off[k], c, c, al[k]);
 				rim(x, y, w, h, r, i % n, off[k + 1], c, c, al[k + 1]);
 			}
-			end();
+			Gl.end();
 		}
 	}
 
@@ -147,12 +107,24 @@ public final class Draw {
 	public static void shadow(float x, float y, float w, float h, float r, float spread, int alpha) {
 		int n = COS.length;
 		int c = alpha << 24;
-		begin(GL11.GL_QUAD_STRIP);
+		Gl.begin(Gl.STRIP);
 		for (int i = 0; i <= n; i++) {
 			rim(x, y, w, h, r, i % n, 0, c, c, 1);
 			rim(x, y, w, h, r, i % n, spread, c, c, 0);
 		}
-		end();
+		Gl.end();
+	}
+
+	/** Part of a disc from angle a to b, in degrees clockwise from the top. */
+	public static void slice(float cx, float cy, float r, float a, float b, int c) {
+		int n = Math.max(2, (int) ((b - a) / 4));
+		Gl.begin(Gl.FAN);
+		v(cx, cy, c, 1);
+		for (int i = 0; i <= n; i++) {
+			double t = Math.toRadians(a + (b - a) * i / n);
+			v(cx + r * (float) Math.sin(t), cy - r * (float) Math.cos(t), c, 1);
+		}
+		Gl.end();
 	}
 
 	public static void circle(float cx, float cy, float r, int c) {
@@ -170,35 +142,37 @@ public final class Draw {
 	}
 
 	/** Textured quad; uv in 0..1. */
-	public static void image(Identifier tex, float x, float y, float w, float h, float u0, float v0, float u1, float v1, int c) {
-		Minecraft.getInstance().getTextureManager().bind(tex);
-		quad(x, y, w, h, u0, v0, u1, v1, c);
+	public static void image(int tex, float x, float y, float w, float h, float u0, float v0, float u1, float v1, int c) {
+		Gl.beginImage(tex);
+		Gl.v(x, y + h, u0, v1, c);
+		Gl.v(x + w, y + h, u1, v1, c);
+		Gl.v(x + w, y, u1, v0, c);
+		Gl.v(x, y, u0, v0, c);
+		Gl.endImage();
 	}
 
-	static void quad(float x, float y, float w, float h, float u0, float v0, float u1, float v1, int c) {
-		setup();
-		GlStateManager.enableTexture();
-		GlStateManager.color4f((c >> 16 & 255) / 255f, (c >> 8 & 255) / 255f, (c & 255) / 255f, (c >>> 24) / 255f);
-		BufferBuilder b = buffer();
-		b.begin(GL11.GL_QUADS, DefaultVertexFormat.POSITION_TEX);
-		b.vertex(x, y + h, 0).texture(u0, v1).nextVertex();
-		b.vertex(x + w, y + h, 0).texture(u1, v1).nextVertex();
-		b.vertex(x + w, y, 0).texture(u1, v0).nextVertex();
-		b.vertex(x, y, 0).texture(u0, v0).nextVertex();
-		Tesselator.getInstance().end();
-		finish();
+	private static final Map<String, Integer> FILES = new HashMap<>();
+
+	/** A picture from the mod itself; 0 when it can't be read. */
+	public static int file(String path) {
+		return FILES.computeIfAbsent(path, p -> {
+			try {
+				return Gl.upload(ImageIO.read(Draw.class.getResourceAsStream(p)), true);
+			} catch (Exception e) {
+				SoulPvp.LOG.warn("Couldn't load {}", p, e);
+				return 0;
+			}
+		});
 	}
 
 	/** Limits drawing to a rectangle given in GUI units (y down). */
 	public static void clip(float x, float y, float w, float h) {
 		float s = scale;
-		GL11.glEnable(GL11.GL_SCISSOR_TEST);
-		GL11.glScissor(Math.round(x * s), Math.round(Minecraft.getInstance().height - (y + h) * s),
-				Math.max(0, Math.round(w * s)), Math.max(0, Math.round(h * s)));
+		Gl.clip(Math.round(x * s), Math.round(Mc.height() - (y + h) * s), Math.max(0, Math.round(w * s)), Math.max(0, Math.round(h * s)));
 	}
 
 	public static void unclip() {
-		GL11.glDisable(GL11.GL_SCISSOR_TEST);
+		Gl.unclip();
 	}
 
 	// ---- color helpers ---------------------------------------------------------

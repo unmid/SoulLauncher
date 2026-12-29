@@ -1,49 +1,37 @@
 package dev.soulclient.pvp.ui;
 
+import dev.soulclient.pvp.Mc;
 import dev.soulclient.pvp.hypixel.Hypixel;
-import net.minecraft.client.gui.screen.menu.StatsScreen;
-import net.minecraft.client.gui.screen.menu.AchievementsScreen;
-import net.minecraft.client.gui.screen.menu.TitleScreen;
-import net.minecraft.client.gui.screen.menu.multiplayer.MultiplayerScreen;
-import net.minecraft.client.gui.screen.menu.options.OptionsScreen;
-import net.minecraft.client.gui.screen.menu.world.OpenToLanScreen;
 
 /** Escape menu in the Soul style; every vanilla action is still here. */
 public final class SoulPauseScreen extends SoulScreen {
 	@Override
 	protected void layout() {
-		float bw = 190;
+		float bw = 220;
 		float half = (bw - 4) / 2;
 		float x = (w - bw) / 2;
 		float y = h * 0.34f;
-		add(new Btn("Back to Game", null, x, y, bw, 22, () -> minecraft.openScreen(null)));
-		add(new Btn("Settings", null, x, y + 26, half, 22, () -> minecraft.openScreen(new OptionsScreen(this, minecraft.options))));
-		add(new Btn("Soul Menu", null, x + half + 4, y + 26, half, 22, () -> minecraft.openScreen(new SoulMenuScreen(this))));
-		add(new Btn("Edit HUD", null, x, y + 52, half, 22, () -> minecraft.openScreen(new HudEditScreen(this))));
+		add(new Btn("Back to Game", Icons.PLAY, x, y, bw, 22, () -> Mc.open(null)));
+		add(new Btn("Settings", Icons.GEAR, x, y + 26, half, 22, () -> Mc.open(Mc.options(this))));
+		add(new Btn("Soul Menu", Icons.SOUL, x + half + 4, y + 26, half, 22, () -> Mc.open(new SoulMenuScreen(this))));
+		add(new Btn("Edit HUD", Icons.LAYOUT, x, y + 52, half, 22, () -> Mc.open(new HudEditScreen(this))));
 		if (Hypixel.online()) {
-			add(new Btn("Quick Play", null, x + half + 4, y + 52, half, 22, () -> minecraft.openScreen(new QuickPlayScreen(this))));
+			add(new Btn("Quick Play", Icons.BOLT, x + half + 4, y + 52, half, 22, () -> Mc.open(new QuickPlayScreen(this))));
 		} else {
-			Btn lan = add(new Btn("Open to LAN", null, x + half + 4, y + 52, half, 22, () -> minecraft.openScreen(new OpenToLanScreen(this))));
-			lan.enabled = minecraft.isSingleplayer() && !minecraft.getServer().isPublished();
+			Btn lan = add(new Btn("Open to LAN", Icons.GLOBE, x + half + 4, y + 52, half, 22, () -> Mc.open(Mc.lan(this))));
+			lan.enabled = Mc.canOpenToLan();
 		}
-		add(new Btn("Achievements", null, x, y + 78, half, 22, () -> minecraft.openScreen(new AchievementsScreen(this, minecraft.player.getStats()))));
-		add(new Btn("Statistics", null, x + half + 4, y + 78, half, 22, () -> minecraft.openScreen(new StatsScreen(this, minecraft.player.getStats()))));
-		add(new Btn(minecraft.isIntegratedServerRunning() ? "Save and Quit" : "Disconnect", null, x, y + 104, bw, 22, this::leave));
-	}
-
-	private void leave() {
-		boolean single = minecraft.isIntegratedServerRunning();
-		minecraft.world.disconnect();
-		minecraft.setWorld(null);
-		minecraft.openScreen(single ? new TitleScreen() : new MultiplayerScreen(new TitleScreen()));
+		add(new Btn(Mc.ACHIEVEMENTS, Icons.TROPHY, x, y + 78, half, 22, () -> Mc.open(Mc.achievements(this))));
+		add(new Btn("Statistics", Icons.CHART, x + half + 4, y + 78, half, 22, () -> Mc.open(Mc.statistics(this))));
+		add(new Btn(Mc.singleplayer() ? "Save and Quit" : "Disconnect", Icons.POWER, x, y + 104, bw, 22, Mc::leave));
 	}
 
 	@Override
 	protected void paint(float a) {
 		Draw.rect(0, 0, w, h, Draw.alpha(0x99000000, a));
+		Draw.image(Draw.file("/assets/soulclient/icon.png"), w / 2 - 15, h * 0.34f - 72, 30, 30, 0, 0, 1, 1, Draw.alpha(0xFFFFFFFF, a));
 		Fonts.spaced("SOUL CLIENT", w / 2, h * 0.34f - 30, 13, Fonts.SEMI, Draw.alpha(Theme.TEXT, a), 2.8f);
-		String where = minecraft.isIntegratedServerRunning() ? "Singleplayer"
-				: minecraft.getCurrentServerEntry() != null ? minecraft.getCurrentServerEntry().ip : "";
+		String where = Mc.singleplayer() ? "Singleplayer" : Mc.server();
 		Fonts.center(where, w / 2, h * 0.34f - 15, 7, Fonts.MEDIUM, Draw.alpha(Theme.DIM, a));
 		for (Btn b : btns) {
 			b.render(a);

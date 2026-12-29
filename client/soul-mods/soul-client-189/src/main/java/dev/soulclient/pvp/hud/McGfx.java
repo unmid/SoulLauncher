@@ -2,12 +2,10 @@ package dev.soulclient.pvp.hud;
 
 import dev.soulclient.hud.core.HudGfx;
 import dev.soulclient.pvp.Cfg;
+import dev.soulclient.pvp.Mc;
 import dev.soulclient.pvp.ui.Draw;
 import dev.soulclient.pvp.ui.Fonts;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.render.platform.GlStateManager;
-import net.minecraft.client.render.platform.Lighting;
-import net.minecraft.item.ItemStack;
+import dev.soulclient.pvp.ui.Gl;
 
 /** Draws HUD modules with the Soul look (rounded glass, smooth font) or with Minecraft's font. */
 public final class McGfx implements HudGfx {
@@ -30,9 +28,7 @@ public final class McGfx implements HudGfx {
 	@Override
 	public void text(String s, int x, int y, int argb, boolean shadow) {
 		if (!Cfg.SMOOTH_FONT.on()) {
-			Draw.beginText();
-			Minecraft.getInstance().textRenderer.draw(s, x, y, argb, shadow);
-			GlStateManager.color4f(1, 1, 1, 1);
+			Gl.text(s, x, y, 1, argb, shadow);
 			return;
 		}
 		if (shadow) {
@@ -43,26 +39,11 @@ public final class McGfx implements HudGfx {
 
 	@Override
 	public int width(String s) {
-		return Cfg.SMOOTH_FONT.on() ? (int) Math.ceil(Fonts.width(s, SIZE, Fonts.MEDIUM)) : Minecraft.getInstance().textRenderer.getWidth(s);
+		return Cfg.SMOOTH_FONT.on() ? (int) Math.ceil(Fonts.width(s, SIZE, Fonts.MEDIUM)) : (int) Gl.textWidth(s);
 	}
 
 	@Override
 	public boolean armorItem(int slot, int x, int y) {
-		return Minecraft.getInstance().player != null && item(McData.armor(slot), x, y);
-	}
-
-	static boolean item(ItemStack s, int x, int y) {
-		if (s == null) {
-			return false;
-		}
-		Lighting.turnOnGui();
-		GlStateManager.enableDepthTest();
-		GlStateManager.enableRescaleNormal();
-		Minecraft.getInstance().getItemRenderer().renderGuiItem(s, x, y);
-		GlStateManager.disableRescaleNormal();
-		Lighting.turnOff();
-		GlStateManager.disableDepthTest();
-		GlStateManager.color4f(1, 1, 1, 1);
-		return true;
+		return Mc.armorItem(slot, x, y);
 	}
 }

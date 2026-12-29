@@ -8,6 +8,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GameGui;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.menu.GameMenuScreen;
+import net.minecraft.client.gui.screen.menu.TitleScreen;
 import net.minecraft.client.options.GameOptions;
 import net.minecraft.client.world.ClientWorld;
 import org.lwjgl.opengl.Display;
@@ -33,7 +34,7 @@ abstract class MinecraftMixin {
 
 	@ModifyVariable(method = "openScreen", at = @At("HEAD"), argsOnly = true)
 	private Screen soul$screens(Screen next) {
-		if (next == null && world == null || SoulTitleScreen.replaces(next)) {
+		if (next == null && world == null || next != null && next.getClass() == TitleScreen.class) {
 			options.debugEnabled = false;
 			gui.getChat().clear();
 			return new SoulTitleScreen();

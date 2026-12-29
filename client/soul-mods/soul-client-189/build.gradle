@@ -14,7 +14,8 @@ dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	mappings ploceus.featherMappings(project.feather_build)
 	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-
+	// Plays the clip on the home screen (BSD license, plain Java).
+	include(implementation('org.jcodec:jcodec:0.2.5'))
 }
 
 // The HUD brain (modules, layout, drag editor) is the same one the modern
@@ -22,6 +23,8 @@ dependencies {
 sourceSets.main.java.srcDir '../soul-hud/src/common/java'
 
 processResources {
+	// The launcher, its core and the game share one catalog and one set of pictures.
+	from('../../../public/cosmetics') { into 'assets/soulclient/cosmetics' }
 	inputs.property 'version', project.version
 	filesMatching('fabric.mod.json') { expand 'version': project.version }
 	// A hook that another mod's update breaks should cost one feature, not the game.

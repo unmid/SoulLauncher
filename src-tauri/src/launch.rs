@@ -49,6 +49,8 @@ pub async fn prepare_and_launch(
     on_exit: Arc<ExitFn>,
     actually_launch: bool,
     server: Option<(String, u16)>,
+    // Lets a Soul Client talk to this launcher (cosmetics, friends).
+    bridge: Option<(String, String)>,
 ) -> Result<LaunchOutcome, String> {
     let space_root = space_dir(&root, &space.id);
     let _ = std::fs::create_dir_all(&space_root);
@@ -373,7 +375,7 @@ pub async fn prepare_and_launch(
     let _ = crate::servers_dat::repair(&space_root.join("servers.dat"));
 
     if actually_launch {
-        run_java(&java_path, &args, &space_root, sink_emit(&sink_arc), on_exit).await?;
+        run_java(&java_path, &args, &space_root, bridge.filter(|_| is_soul_client), sink_emit(&sink_arc), on_exit).await?;
     } else {
         sink_emit(&sink_arc)("done", "Everything is ready to play!", 0, 0);
         println!("\n=== FINAL LAUNCH COMMAND ===");
@@ -467,6 +469,7 @@ async fn run_java(
     java: &PathBuf,
     args: &crate::mojang::LaunchArgs,
     cwd: &PathBuf,
+    bridge: Option<(String, String)>,
     emit: Arc<ProgressFn>,
     on_exit: Arc<ExitFn>,
 ) -> Result<(), String> {
@@ -477,6 +480,9 @@ async fn run_java(
     // Java options set system-wide for other programs have no business here.
     for name in ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "CLASSPATH"] {
         cmd.env_remove(name);
+    }
+    if let Some((name, value)) = bridge {
+        cmd.env(name, value);
     }
     cmd.args(&args.jvm);
     cmd.arg(&args.main_class);

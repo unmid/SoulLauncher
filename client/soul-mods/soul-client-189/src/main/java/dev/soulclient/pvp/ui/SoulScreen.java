@@ -1,21 +1,17 @@
 package dev.soulclient.pvp.ui;
 
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.render.Window;
-import net.minecraft.client.render.platform.GlStateManager;
-import net.minecraft.client.sound.instance.SimpleSoundInstance;
-import net.minecraft.resource.Identifier;
-import org.lwjgl.input.Mouse;
+import dev.soulclient.pvp.Mc;
+import dev.soulclient.pvp.soul.Invites;
+import dev.soulclient.pvp.soul.Toasts;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Base of every Soul screen. Lays out on its own grid (the window is always
- * about 360 units tall), so the design looks the same at any GUI scale.
+ * about 360 units tall and at least 540 wide), so the design looks the same at any GUI scale.
  */
-public abstract class SoulScreen extends Screen {
+public abstract class SoulScreen extends BaseScreen {
 	protected final List<Btn> btns = new ArrayList<>();
 	/** Layout size in this screen's own units. */
 	protected float w;
@@ -71,8 +67,9 @@ public abstract class SoulScreen extends Screen {
 			float ta = enabled ? a : a * 0.35f;
 			int fg = Draw.alpha(bare ? Draw.mix(0xFFC8C8C8, Theme.TEXT, hover) : Draw.mix(Theme.TEXT, Theme.INK, hover), ta);
 			if (!bare) {
-				// Hover turns the button white with black text; nothing else moves.
-				Draw.round(x, y, w, h, 3, Draw.alpha(Draw.mix(Theme.GLASS, 0xFFFFFFFF, hover), ta));
+				// Hover turns the button gold with dark text; nothing else moves.
+				Draw.round(x, y, w, h, 5, Draw.alpha(Draw.mix(Theme.GLASS, Theme.GOLD, hover), ta));
+				Draw.ring(x, y, w, h, 5, 0.6f, Draw.alpha(0xFFFFFFFF, ta * 0.13f * (1 - hover)));
 			}
 			float cy = y + h / 2;
 			if (label == null) {
@@ -80,10 +77,10 @@ public abstract class SoulScreen extends Screen {
 				return;
 			}
 			float size = Math.min(8.5f, h * 0.4f);
-			float iw = icon == null ? 0 : size + 4;
+			float iw = icon == null ? 0 : size + 7;
 			float tx = x + (w - Fonts.width(label, size, Fonts.MEDIUM) - iw) / 2;
 			if (icon != null) {
-				icon.draw(tx + size / 2, cy, size + 1.5f, fg);
+				icon.draw(tx + size / 2, cy, size + 2.5f, bare ? fg : Draw.mix(Draw.alpha(Theme.GOLD, ta), fg, hover));
 			}
 			Fonts.left(label, tx + iw, cy, size, Fonts.MEDIUM, fg);
 		}
@@ -100,45 +97,42 @@ public abstract class SoulScreen extends Screen {
 	protected abstract void paint(float open);
 
 	private float unit() {
-		return Math.max(1, Math.round(minecraft.height / 360f * 2) / 2f);
+		// Narrow windows get smaller units, so nothing is squeezed or cut off at the sides.
+		return Math.max(1, Math.min(Math.round(Mc.height() / 360f * 2), (int) (Mc.width() / 540f * 2)) / 2f);
 	}
 
+	/** Lays everything out again. */
 	@Override
-	public void init() {
+	public void start() {
 		if (openedAt == 0) {
 			openedAt = System.nanoTime();
 		}
-		w = minecraft.width / unit();
-		h = minecraft.height / unit();
+		w = Mc.width() / unit();
+		h = Mc.height() / unit();
 		btns.clear();
 		layout();
 	}
 
 	@Override
-	public final void render(int mouseX, int mouseY, float tickDelta) {
+	final void frame() {
 		long now = System.nanoTime();
 		dt = lastFrame == 0 ? 0.016f : Math.min(0.1f, (now - lastFrame) / 1e9f);
 		lastFrame = now;
 		float u = unit();
 		mouse();
 		Draw.scale(u);
-		float k = u / new Window(minecraft).getScale();
-		GlStateManager.pushMatrix();
-		GlStateManager.disableLighting();
-		GlStateManager.disableFog();
-		GlStateManager.disableDepthTest();
-		// The projection is in GUI units; k turns them into ours.
-		GlStateManager.scalef(k, k, 1);
+		// The projection is in GUI units; this turns them into ours.
+		Gl.push(u / Mc.guiScale());
 		float t = Math.min(1, (now - openedAt) / 2.2e8f);
 		paint(1 - (1 - t) * (1 - t) * (1 - t));
-		GlStateManager.enableDepthTest();
-		GlStateManager.popMatrix();
-		GlStateManager.color4f(1, 1, 1, 1);
+		Toasts.render(w);
+		Invites.render(w, mx, my);
+		Gl.pop();
 	}
 
 	private void mouse() {
-		mx = Mouse.getX() / unit();
-		my = (minecraft.height - Mouse.getY() - 1) / unit();
+		mx = Mc.mouseX() / unit();
+		my = Mc.mouseY() / unit();
 	}
 
 	protected void tooltip(float a) {
@@ -160,8 +154,12 @@ public abstract class SoulScreen extends Screen {
 	}
 
 	@Override
-	protected void mouseClicked(int mouseX, int mouseY, int button) {
+	void pressed(int button) {
 		mouse();
+		if (button == 0 && Invites.click(mx, my)) {
+			click();
+			return;
+		}
 		if (button == 0) {
 			for (Btn b : new ArrayList<>(btns)) {
 				if (b.over()) {
@@ -173,7 +171,19 @@ public abstract class SoulScreen extends Screen {
 		}
 	}
 
+	/** Left click where the mouse is. */
+	public void press() {
+		pressed(0);
+	}
+
 	protected static void click() {
-		Minecraft.getInstance().getSoundManager().play(SimpleSoundInstance.of(new Identifier("gui.button.press"), 1.0F));
+		Mc.click();
+	}
+
+	@Override
+	void typed(char chr, int key) {
+		if (key == ESC) {
+			Mc.open(null);
+		}
 	}
 }

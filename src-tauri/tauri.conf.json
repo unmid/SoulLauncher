@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Soul Launcher",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "identifier": "com.soul.launcher",
   "build": {
     "frontendDist": "../dist",
@@ -36,11 +36,9 @@
     "createUpdaterArtifacts": true,
     "category": "Game",
     "resources": {
-      "../client/version-1.8.9/soul-client-1-8-9.mrpack": "client/version-1.8.9/soul-client-1-8-9.mrpack",
-      "../client/version-1.21.1/soul-client-1-21-1.mrpack": "client/version-1.21.1/soul-client-1-21-1.mrpack",
-      "../client/version-1.21.10/soul-client-1-21-10.mrpack": "client/version-1.21.10/soul-client-1-21-10.mrpack",
-      "../client/version-1.21.11/soul-client-1-21-11.mrpack": "client/version-1.21.11/soul-client-1-21-11.mrpack",
-      "../client/version-1.20.1/soul-client-1-20-1.mrpack": "client/version-1.20.1/soul-client-1-20-1.mrpack"
+      "eos/EOSSDK-Win64-Shipping.dll": "eos/EOSSDK-Win64-Shipping.dll",
+      "eos/ThirdPartySoftwareNotice.txt": "eos/ThirdPartySoftwareNotice.txt",
+      "../client/version-1.8.9/soul-client-1-8-9.mrpack": "client/version-1.8.9/soul-client-1-8-9.mrpack"
     },
     "shortDescription": "Fast, lightweight Minecraft launcher",
     "publisher": "Soul Launcher Contributors",

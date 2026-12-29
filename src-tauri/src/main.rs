@@ -19,9 +19,11 @@ mod profile;
 mod remote;
 mod servers;
 mod servers_dat;
+mod skins;
 mod soulclient;
 mod spaces;
 mod storage;
+mod social;
 mod store;
 mod update;
 
@@ -36,7 +38,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 struct AppState {
     root: PathBuf,
     http: reqwest::Client,
-    settings: Mutex<store::Settings>,
+    settings: Arc<Mutex<store::Settings>>,
     running: Arc<Mutex<HashMap<String, bool>>>,
 }
 
@@ -64,10 +66,52 @@ fn get_settings(state: State<AppState>) -> store::Settings {
 }
 
 #[tauri::command]
-fn save_settings(state: State<AppState>, settings: store::Settings) -> Result<(), String> {
+fn save_settings(state: State<AppState>, social: State<Arc<social::Social>>, settings: store::Settings) -> Result<(), String> {
     store::save_settings(&state.root, &settings)?;
     *state.settings.lock().unwrap() = settings;
+    social.wake();
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// cosmetics and friends
+
+#[tauri::command]
+fn social_state(social: State<Arc<social::Social>>) -> serde_json::Value {
+    social.view()
+}
+
+#[tauri::command]
+async fn social_act(social: State<'_, Arc<social::Social>>, action: social::Action) -> Result<String, String> {
+    social.act(action).await
+}
+
+/// A Windows notification, unless the launcher is in front: it shows its own.
+fn notify_outside(app: &AppHandle, value: &serde_json::Value) {
+    use tauri_plugin_notification::NotificationExt;
+    let front = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false));
+    let on = app.state::<AppState>().settings.lock().unwrap_or_else(|e| e.into_inner()).social_notify;
+    if on && !front {
+        let text = |k: &str| value[k].as_str().unwrap_or("").to_string();
+        let _ = app.notification().builder().title(text("title")).body(text("text")).show();
+    }
+}
+
+/// The switches plus the account in use, read again on every round.
+fn social_prefs(root: &PathBuf, settings: &Mutex<store::Settings>) -> social::Prefs {
+    let s = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let all = accounts::load_accounts(root);
+    let active = s.active_account_id.as_deref().and_then(|id| all.iter().find(|a| a.id == id)).or(all.first());
+    social::Prefs {
+        account: active.filter(|a| social::identity_of(a).is_some()).cloned(),
+        on: s.social_on,
+        share_look: s.social_share_look,
+        show_online: s.social_show_online,
+        accept_requests: s.social_accept_requests,
+        show_others: s.social_show_others,
+        share_activity: s.social_share_activity,
+        accounts: all.clone(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -373,23 +417,36 @@ fn open_space_folder(state: State<AppState>, space_id: String) -> Result<(), Str
 // ---------------------------------------------------------------------------
 // space export / import (safe shareable JSON)
 
+/// Resolves to the titles of mods that couldn't be put in the file.
 #[tauri::command]
-fn export_space(state: State<AppState>, space_id: String, path: String) -> Result<(), String> {
-    let all = state.spaces();
-    let space = all.iter().find(|s| s.id == space_id).ok_or("Space not found")?;
-    let export = spaces::export_space_json(space);
+async fn export_space(state: State<'_, AppState>, space_id: String, path: String) -> Result<Vec<String>, String> {
+    let space = state.spaces().into_iter().find(|s| s.id == space_id).ok_or("Space not found")?;
+    let (export, left) = spaces::shared(&state.http, &state.root, &space).await;
     let data = serde_json::to_string_pretty(&export).map_err(|e| e.to_string())?;
-    std::fs::write(&path, data).map_err(|e| e.to_string())
+    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    Ok(left)
 }
 
 /// Validate + create a new (empty) Space from an exported file, then
 /// re-download its mods/resourcepacks/shaders in the background (best effort).
 #[tauri::command]
-fn import_space(app: AppHandle, state: State<AppState>, path: String) -> Result<spaces::Space, String> {
+async fn import_space(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<spaces::Space, String> {
     let raw = std::fs::read_to_string(&path).map_err(|e| format!("Can't read the file: {e}"))?;
-    let export = spaces::validate_import(&raw)?;
-    let mc = export.mc_version.clone();
-    let loader = export.loader.clone();
+    add_shared_space(app, &state, spaces::validate_import(&raw)?).await
+}
+
+/// Say yes to a Space a friend sent.
+#[tauri::command]
+async fn accept_space(app: AppHandle, state: State<'_, AppState>, social: State<'_, Arc<social::Social>>, uuid: String) -> Result<spaces::Space, String> {
+    let shared = social.take_space(&uuid).ok_or("That Space is gone. Ask your friend to send it again.")?;
+    // How much memory the game gets is up to this PC.
+    add_shared_space(app, &state, spaces::ExportedSpace { ram_gb: None, ..shared }).await
+}
+
+async fn add_shared_space(app: AppHandle, state: &AppState, export: spaces::ExportedSpace) -> Result<spaces::Space, String> {
+    if let Some(version) = &export.soul {
+        return soulclient::install(app, state.http.clone(), state.root.clone(), version, export.mods).await;
+    }
     let space = spaces::Space {
         id: uuid::Uuid::new_v4().to_string(),
         name: export.name.trim().to_string(),
@@ -413,43 +470,42 @@ fn import_space(app: AppHandle, state: State<AppState>, path: String) -> Result<
         Ok(())
     })?;
     let _ = std::fs::create_dir_all(spaces::space_dir(&state.root, &space.id));
-
     if !export.mods.is_empty() {
-        let http = state.http.clone();
-        let root = state.root.clone();
-        let sid = space.id.clone();
-        let mods = export.mods.clone();
-        let label = space.name.clone();
-        tauri::async_runtime::spawn(async move {
-            let total = mods.len() as u64;
-            let mut failed: Vec<String> = Vec::new();
-            for (i, m) in mods.into_iter().enumerate() {
-                emit_progress(&app, &sid, "files", &format!("Setting up {label}"), i as u64, total);
-                let source = if m.source.is_empty() { "modrinth".to_string() } else { m.source };
-                let kind = if m.kind.is_empty() { "mod".to_string() } else { m.kind };
-                match content::install_content(&http, &root, &sid, &source, &kind, &m.project_id, &mc, &loader).await {
-                    Ok(installed) => {
-                        let _ = spaces::modify_space(&root, &sid, |s| {
-                            s.mods.retain(|x| x.project_id != installed.project_id);
-                            s.mods.push(installed);
-                            Ok(())
-                        });
-                    }
-                    Err(e) => {
-                        record_log(&app, &root, "error", "import", &e);
-                        failed.push(e);
-                    }
-                }
-            }
-            let _ = modfix::check(&http, &root, &sid, false, false, &|_| {}).await;
-            if failed.is_empty() {
-                emit_progress(&app, &sid, "ready", &format!("{label} is ready"), 0, 0);
-            } else {
-                emit_progress(&app, &sid, "error", &format!("{label} is ready, but {} couldn't be added: {}", failed.len(), failed.join("; ")), 0, 0);
-            }
-        });
+        let (http, root, space) = (state.http.clone(), state.root.clone(), space.clone());
+        tauri::async_runtime::spawn(async move { add_shared_mods(&app, &http, &root, &space, export.mods).await });
     }
     Ok(space)
+}
+
+/// Download what a shared Space lists, from Modrinth and CurseForge only.
+pub(crate) async fn add_shared_mods(app: &AppHandle, http: &reqwest::Client, root: &PathBuf, space: &spaces::Space, mods: Vec<spaces::ExportMod>) {
+    let (sid, label) = (&space.id, &space.name);
+    let total = mods.len() as u64;
+    let mut failed: Vec<String> = Vec::new();
+    for (i, m) in mods.into_iter().enumerate() {
+        emit_progress(app, sid, "files", &format!("Setting up {label}"), i as u64, total);
+        let source = if m.source.is_empty() { "modrinth".to_string() } else { m.source };
+        let kind = if m.kind.is_empty() { "mod".to_string() } else { m.kind };
+        match content::install_content(http, root, sid, &source, &kind, &m.project_id, &space.mc_version, &space.loader).await {
+            Ok(installed) => {
+                let _ = spaces::modify_space(root, sid, |s| {
+                    s.mods.retain(|x| x.project_id != installed.project_id);
+                    s.mods.push(installed);
+                    Ok(())
+                });
+            }
+            Err(e) => {
+                record_log(app, root, "error", "import", &e);
+                failed.push(e);
+            }
+        }
+    }
+    let _ = modfix::check(http, root, sid, false, false, &|_| {}).await;
+    if failed.is_empty() {
+        emit_progress(app, sid, "ready", &format!("{label} is ready"), 0, 0);
+    } else {
+        emit_progress(app, sid, "error", &format!("{label} is ready, but {} couldn't be added: {}", failed.len(), failed.join("; ")), 0, 0);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -866,7 +922,7 @@ async fn install_soul_client(
     state: State<'_, AppState>,
     version: String,
 ) -> Result<spaces::Space, String> {
-    soulclient::install(app, state.http.clone(), state.root.clone(), &version).await
+    soulclient::install(app, state.http.clone(), state.root.clone(), &version, vec![]).await
 }
 
 // ---------------------------------------------------------------------------
@@ -884,6 +940,26 @@ fn add_offline_account(state: State<AppState>, name: String) -> Result<accounts:
     settings.active_account_id = Some(acc.id.clone());
     let _ = store::save_settings(&state.root, &settings);
     Ok(acc)
+}
+
+/// Give an offline account a password, which makes it usable on Soul Online.
+/// The same name and password give the same player on any PC.
+#[tauri::command]
+async fn offline_login(state: State<'_, AppState>, social: State<'_, Arc<social::Social>>, account_id: String, password: String) -> Result<(), String> {
+    if password.chars().count() < 8 {
+        return Err("Use at least 8 characters".into());
+    }
+    let all = accounts::load_accounts(&state.root);
+    let name = all.iter().find(|a| a.id == account_id && a.kind == "offline").map(|a| a.username.clone()).ok_or("Account not found")?;
+    let (soul_id, seed) = tokio::task::spawn_blocking(move || social::offline_login(&name, &password)).await.map_err(|e| e.to_string())??;
+    accounts::store_offline_key(&soul_id, &seed)?;
+    accounts::modify_accounts(&state.root, |all| {
+        let a = all.iter_mut().find(|a| a.id == account_id).ok_or("Account not found")?;
+        a.soul_id = Some(soul_id);
+        Ok(())
+    })?;
+    social.wake();
+    Ok(())
 }
 
 #[tauri::command]
@@ -924,6 +1000,12 @@ async fn login_microsoft(state: State<'_, AppState>) -> Result<accounts::Account
 
 #[tauri::command]
 fn remove_account(state: State<AppState>, account_id: String) -> Result<(), String> {
+    if let Some(a) = accounts::load_accounts(&state.root).iter().find(|a| a.id == account_id) {
+        accounts::delete_mc_token(&a.uuid);
+        if let Some(id) = &a.soul_id {
+            accounts::delete_offline_key(id);
+        }
+    }
     let all = accounts::modify_accounts(&state.root, |all| {
         all.retain(|a| a.id != account_id);
         Ok(all.clone())
@@ -966,12 +1048,9 @@ async fn validate_account(state: State<'_, AppState>, account_id: String) -> Res
     if acc.kind == "offline" {
         return Ok(AccountStatus { ok: true, needs_sign_in: false, message: String::new() });
     }
-    match accounts::ms_refresh(&state.http, acc).await {
-        Ok(updated) => {
-            accounts::store_account(&state.root, &updated);
-            Ok(AccountStatus { ok: true, needs_sign_in: false, message: String::new() })
-        }
-        Err(e) => Ok(AccountStatus { ok: false, needs_sign_in: true, message: e }),
+    match accounts::fresh(&state.http, &state.root, &acc.id).await {
+        Ok(_) => Ok(AccountStatus { ok: true, needs_sign_in: false, message: String::new() }),
+        Err(e) => Ok(AccountStatus { ok: false, needs_sign_in: e != accounts::OUTAGE, message: e }),
     }
 }
 
@@ -989,8 +1068,7 @@ async fn fresh_mc_token(state: &State<'_, AppState>, account_id: &str) -> Result
     if acc.kind != "microsoft" {
         return Err("Skins and capes need a Microsoft account".into());
     }
-    let updated = accounts::ms_refresh(&state.http, &acc).await?;
-    accounts::store_account(&state.root, &updated);
+    let updated = accounts::fresh(&state.http, &state.root, &acc.id).await?;
     let token = updated
         .access_token
         .clone()
@@ -1003,18 +1081,78 @@ async fn get_account_profile(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<profile::ProfileInfo, String> {
-    let (_acc, token) = fresh_mc_token(&state, &account_id).await?;
-    profile::profile(&state.http, &token).await
+    let online = async {
+        let (acc, token) = fresh_mc_token(&state, &account_id).await?;
+        let p = profile::profile(&state.http, &token).await?;
+        skins::remember(&state.root, &acc.uuid, &p);
+        Ok(p)
+    };
+    match online.await {
+        Ok(p) => Ok(p),
+        // No internet, or Mojang is down: what we saw last.
+        Err(e) => {
+            let acc = accounts::load_accounts(&state.root).into_iter().find(|a| a.id == account_id);
+            acc.and_then(|a| skins::saved(&state.root, &a.uuid)).ok_or(e)
+        }
+    }
+}
+
+/// The profile as it was last time, without asking Mojang.
+#[tauri::command]
+async fn saved_profile(state: State<'_, AppState>, account_id: String) -> Result<Option<profile::ProfileInfo>, String> {
+    let acc = accounts::load_accounts(&state.root).into_iter().find(|a| a.id == account_id);
+    Ok(acc.and_then(|a| skins::saved(&state.root, &a.uuid)))
+}
+
+/// Skins this account can go back to.
+#[tauri::command]
+async fn skin_history(state: State<'_, AppState>, account_id: String) -> Result<Vec<skins::OldSkin>, String> {
+    let acc = accounts::load_accounts(&state.root).into_iter().find(|a| a.id == account_id).ok_or("Account not found")?;
+    let root = state.root.clone();
+    tokio::task::spawn_blocking(move || skins::history(&root, &acc.uuid)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn set_cape(
-    state: State<'_, AppState>,
-    account_id: String,
-    cape_id: Option<String>,
-) -> Result<(), String> {
+async fn wear_old_skin(state: State<'_, AppState>, account_id: String, hash: String, slim: bool) -> Result<(), String> {
+    let file = skins::file(&state.root, &hash)?;
     let (_acc, token) = fresh_mc_token(&state, &account_id).await?;
-    profile::set_cape(&state.http, &token, cape_id.as_deref()).await
+    profile::upload_skin(&state.http, &token, &file, if slim { "slim" } else { "classic" }).await
+}
+
+/// Skin of a friend, or of our own account without internet: [data URL, slim arms].
+#[tauri::command]
+async fn player_skin(state: State<'_, AppState>, uuid: String) -> Result<Option<(String, bool)>, String> {
+    Ok(skins::of_player(&state.http, &state.root, &uuid).await)
+}
+
+#[tauri::command]
+async fn set_cape(app: AppHandle, account_id: String, cape_id: Option<String>) -> Result<(), String> {
+    let acc = accounts::load_accounts(&app.state::<AppState>().root).into_iter().find(|a| a.id == account_id).ok_or("Account not found")?;
+    official_cape(&app, &acc.uuid, cape_id.as_deref()).await
+}
+
+/// Put an official cape on, or take it off. A Soul cape or wings would cover it, so they come off.
+async fn official_cape(app: &AppHandle, uuid: &str, cape_id: Option<&str>) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let plain = |s: &str| s.replace('-', "").to_lowercase();
+    let acc = accounts::load_accounts(&state.root)
+        .into_iter()
+        .find(|a| a.kind == "microsoft" && plain(&a.uuid) == plain(uuid))
+        .ok_or("Official capes need a Microsoft account")?;
+    let online = async {
+        let (_, token) = fresh_mc_token(&state, &acc.id).await?;
+        profile::set_cape(&state.http, &token, cape_id).await
+    };
+    if let Err(e) = online.await {
+        // Worn already, and only covered by something of ours: that needs no Mojang.
+        let worn = skins::saved(&state.root, &acc.uuid).and_then(|p| p.capes.into_iter().find(|c| c.active)).map(|c| c.id);
+        if cape_id.is_none() || worn.as_deref() != cape_id {
+            return Err(e);
+        }
+    }
+    skins::cape_changed(&state.root, &acc.uuid, cape_id);
+    app.state::<Arc<social::Social>>().official_cape_changed(cape_id.is_some());
+    Ok(())
 }
 
 #[tauri::command]
@@ -1551,26 +1689,6 @@ async fn check_update(state: State<'_, AppState>) -> Result<update::UpdateInfo, 
     update::check(&state.http, env!("CARGO_PKG_VERSION")).await
 }
 
-#[tauri::command]
-async fn download_update(app: AppHandle, state: State<'_, AppState>, url: String) -> Result<(), String> {
-    // This downloads and RUNS an installer: only ever from our own releases.
-    let allowed = format!("https://github.com/{}/releases/download/", remote::RELEASES_REPO);
-    if !url.starts_with(&allowed) || url.contains("..") {
-        return Err("Updates can only come from Soul Launcher's GitHub releases".into());
-    }
-    let app2 = app.clone();
-    let path = update::download_installer(&state.http, &state.root, &url, move |done, total| {
-        let _ = app2.emit(
-            "update-progress",
-            serde_json::json!({ "done": done, "total": total }),
-        );
-    })
-    .await?;
-    update::run_installer(&path)?;
-    app.exit(0);
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // misc net helpers
 
@@ -1638,6 +1756,7 @@ fn read_logs(state: State<AppState>) -> Result<String, String> {
 async fn launch_space(
     app: AppHandle,
     state: State<'_, AppState>,
+    social: State<'_, Arc<social::Social>>,
     space_id: String,
     server_ip: Option<String>,
     server_port: Option<u16>,
@@ -1668,11 +1787,24 @@ async fn launch_space(
             .ok_or("Add an account first—it takes 10 seconds!")?;
 
         let account = if account.kind == "microsoft" {
-            let fresh = accounts::ms_refresh(&state.http, &account)
-                .await
-                .map_err(|e| format!("Microsoft sign-in problem: {e}"))?;
-            accounts::store_account(&state.root, &fresh);
-            fresh
+            match accounts::fresh(&state.http, &state.root, &account.id).await {
+                Ok(a) => {
+                    // Keep the skin for days without internet.
+                    let (http, root, a2) = (state.http.clone(), state.root.clone(), a.clone());
+                    tauri::async_runtime::spawn(async move {
+                        if let Ok(p) = profile::profile(&http, a2.access_token.as_deref().unwrap_or_default()).await {
+                            skins::remember(&root, &a2.uuid, &p);
+                        }
+                    });
+                    a
+                }
+                // The login is fine, only nobody answers: singleplayer still works.
+                Err(e) if e == accounts::OUTAGE => {
+                    record_log(&app, &state.root, "info", "launch", "No connection to the sign-in server, starting without it. Online servers won't let you in.");
+                    account
+                }
+                Err(e) => return Err(format!("Microsoft sign-in problem: {e}")),
+            }
         } else {
             account
         };
@@ -1697,6 +1829,7 @@ async fn launch_space(
         .filter(|ip| !ip.trim().is_empty())
         .map(|ip| (ip, server_port.unwrap_or(25565)));
 
+    let bridge = social.game_env();
     let root = state.root.clone();
     let http = state.http.clone();
     let app2 = app.clone();
@@ -1789,6 +1922,12 @@ async fn launch_space(
                 }
             })
         };
+        match soulclient::refresh_client(&app2, &root, &space) {
+            Ok(Some(v)) => record_log(&app2, &log_root, "info", "soulclient", &format!("{} now has Soul Client {v}", space.name)),
+            Ok(None) => {}
+            // The old client still works.
+            Err(e) => record_log(&app2, &log_root, "error", "soulclient", &format!("Couldn't update Soul Client: {e}")),
+        }
         let result = launch::prepare_and_launch(
             http,
             root.clone(),
@@ -1799,6 +1938,7 @@ async fn launch_space(
             on_exit,
             true,
             server,
+            bridge,
         )
         .await;
 
@@ -1940,19 +2080,25 @@ fn main() {
         .build()
         .expect("http client");
 
+    accounts::forget_saved_tokens(&root);
+    let settings = Arc::new(Mutex::new(settings));
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState {
             root: root.clone(),
-            http,
-            settings: Mutex::new(settings),
+            http: http.clone(),
+            settings: settings.clone(),
             running: Arc::new(Mutex::new(HashMap::new())),
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
+            social_state,
+            social_act,
             list_game_versions,
             pin_space_shortcut,
             unpin_space_shortcut,
@@ -1978,6 +2124,7 @@ fn main() {
             open_space_folder,
             export_space,
             import_space,
+            accept_space,
             list_soul_clients,
             install_soul_client,
             search_content,
@@ -1996,20 +2143,24 @@ fn main() {
             ping_server,
             list_accounts,
             add_offline_account,
+            offline_login,
             login_microsoft,
             remove_account,
             switch_account,
             validate_account,
             get_account_profile,
+            saved_profile,
             set_cape,
             upload_skin,
+            skin_history,
+            wear_old_skin,
+            player_skin,
             hardware_scan,
             has_vulkan,
             recommended_ram,
             storage_breakdown,
             clean_storage_junk,
             check_update,
-            download_update,
             fetch_bytes_b64,
             launch_space,
             is_running,
@@ -2022,11 +2173,55 @@ fn main() {
             {
                 let _window = app.get_webview_window("main");
             }
+            let (prefs_root, app2) = (root.clone(), app.handle().clone());
+            let (switch_root, switch_http, switch_app) = (root.clone(), http.clone(), app.handle().clone());
+            let cape_app = app.handle().clone();
+            app.manage(social::Social::start(social::Host {
+                official_cape: Box::new(move |uuid, cape| {
+                    let app = cape_app.clone();
+                    Box::pin(async move { official_cape(&app, &uuid, cape.as_deref()).await })
+                }),
+                switch: Box::new(move |id| {
+                    let (root, http, app) = (switch_root.clone(), switch_http.clone(), switch_app.clone());
+                    Box::pin(async move {
+                        let mut account = accounts::load_accounts(&root).into_iter().find(|a| a.id == id).ok_or("Account not found")?;
+                        if account.kind == "microsoft" {
+                            account = accounts::fresh(&http, &root, &id).await?;
+                        }
+                        let state = app.state::<AppState>();
+                        {
+                            let mut s = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+                            s.active_account_id = Some(id);
+                            store::save_settings(&root, &s)?;
+                        }
+                        let _ = app.emit("accounts-changed", ());
+                        Ok(serde_json::json!({
+                            "name": account.username, "uuid": account.uuid, "kind": account.kind,
+                            "token": account.access_token.unwrap_or_else(|| "0".into()),
+                        }))
+                    })
+                }),
+                root: root.clone(),
+                http: http.clone(),
+                dll: app.path().resource_dir().unwrap_or_default().join("eos").join("EOSSDK-Win64-Shipping.dll"),
+                prefs: Box::new(move || social_prefs(&prefs_root, &settings)),
+                emit: Box::new(move |name, value| {
+                    if name == "social-toast" {
+                        notify_outside(&app2, &value);
+                    }
+                    let _ = app2.emit(name, value);
+                }),
+            }));
             record_log(app.handle(), &root, "info", "system", "Soul Launcher started");
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Soul Launcher");
+        .build(tauri::generate_context!())
+        .expect("error while running Soul Launcher")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<Arc<social::Social>>().close();
+            }
+        });
 }
 
 // ---------------------------------------------------------------------------
@@ -2052,6 +2247,7 @@ fn selftest(root: PathBuf, settings: store::Settings, mc: String, loader: String
             kind: "offline".into(),
             access_token: None,
             xuid: None,
+            soul_id: None,
         };
         // `--selftest space:<id>` launches a saved Space instead of an empty one.
         let saved = mc.strip_prefix("space:").and_then(|id| spaces::load_spaces(&root).into_iter().find(|s| s.id == id));
@@ -2103,6 +2299,7 @@ fn selftest(root: PathBuf, settings: store::Settings, mc: String, loader: String
             sink,
             on_exit,
             run,
+            None,
             None,
         )
         .await

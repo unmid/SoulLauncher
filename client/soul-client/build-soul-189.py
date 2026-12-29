@@ -8,7 +8,7 @@ install; only our own mod rides along in overrides/.
 """
 import datetime, json, pathlib, urllib.request, zipfile
 
-VERSION, LOADER = "1.0.0", "0.19.5"
+VERSION, LOADER = "1.2.0", "0.19.5"
 CLIENT = pathlib.Path(__file__).resolve().parent.parent
 MODS = {  # sha1 of the tested file -> file it is
     "3223e4ce2dcec4593198f0f6b461dc4532ec80e8": "argentum-1.3.2",

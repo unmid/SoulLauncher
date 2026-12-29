@@ -1,9 +1,8 @@
-//! One-click updates straight from GitHub Releases on unmid/SoulLauncher.
+//! Is there a newer release? Installing it is the updater plugin's job (src/updater.js).
 
 use crate::remote::RELEASES_REPO;
 use serde::Serialize;
 use serde_json::Value;
-use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -11,10 +10,9 @@ pub struct UpdateInfo {
     pub available: bool,
     pub latest: String,
     pub current: String,
-    pub url: String,        // release page
-    pub asset_url: String,  // installer download (empty if none attached)
+    /// release page
+    pub url: String,
     pub notes: String,
-    pub published_at: String,
 }
 
 fn parse_semver(s: &str) -> Vec<u64> {
@@ -44,21 +42,12 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
     false
 }
 
+/// Reads latest.json from the newest release. That is a plain download: the
+/// GitHub API would allow only 60 requests an hour per network.
 pub async fn check(http: &reqwest::Client, current: &str) -> Result<UpdateInfo, String> {
-    let mut req = http
-        .get(format!(
-            "https://api.github.com/repos/{RELEASES_REPO}/releases/latest"
-        ))
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .header("User-Agent", "SoulLauncher");
-    if !crate::remote::UPDATER_TOKEN.is_empty() {
-        req = req.header(
-            "Authorization",
-            format!("Bearer {}", crate::remote::UPDATER_TOKEN),
-        );
-    }
-    let v: Value = req
+    let v: Value = http
+        .get(format!("https://github.com/{RELEASES_REPO}/releases/latest/download/latest.json"))
+        .header("User-Agent", "SoulLauncher")
         .send()
         .await
         .map_err(|e| format!("Can't reach GitHub: {e}"))?
@@ -67,83 +56,32 @@ pub async fn check(http: &reqwest::Client, current: &str) -> Result<UpdateInfo, 
         .json()
         .await
         .map_err(|e| e.to_string())?;
+    parse(&v, current)
+}
 
-    let latest = v
-        .get("tag_name")
-        .and_then(|x| x.as_str())
-        .ok_or("Bad release data")?
-        .to_string();
-    let asset_url = v
-        .get("assets")
-        .and_then(|a| a.as_array())
-        .and_then(|a| {
-            a.iter().find(|x| {
-                x.get("name")
-                    .and_then(|n| n.as_str())
-                    .map(|n| n.ends_with(".exe") || n.ends_with(".msi"))
-                    .unwrap_or(false)
-            })
-        })
-        .and_then(|x| x.get("browser_download_url"))
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .to_string();
-
+fn parse(v: &Value, current: &str) -> Result<UpdateInfo, String> {
+    let latest = v["version"].as_str().ok_or("Bad release data")?.trim_start_matches('v').to_string();
     Ok(UpdateInfo {
         available: is_newer(current, &latest),
-        latest: latest.clone(),
         current: current.to_string(),
-        url: v
-            .get("html_url")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string(),
-        asset_url,
-        notes: v
-            .get("body")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .chars()
-            .take(4000)
-            .collect(),
-        published_at: v
-            .get("published_at")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string(),
+        url: format!("https://github.com/{RELEASES_REPO}/releases/tag/v{latest}"),
+        notes: v["notes"].as_str().unwrap_or("").chars().take(4000).collect(),
+        latest,
     })
-}
-
-/// Download the installer to a temp file and return its path.
-pub async fn download_installer(
-    http: &reqwest::Client,
-    root: &PathBuf,
-    url: &str,
-    progress: impl Fn(u64, u64) + Send + Sync + 'static,
-) -> Result<PathBuf, String> {
-    let dest = root.join("cache").join("update").join(
-        url.rsplit('/').next().unwrap_or("soul-update.exe"),
-    );
-    let task = crate::download::DownloadTask {
-        url: url.to_string(),
-        dest: dest.clone(),
-        sha1: None,
-        size: 0,
-    };
-    // always re-download fresh installers
-    let _ = std::fs::remove_file(&dest);
-    crate::download::download_all(http.clone(), vec![task], 4, std::sync::Arc::new(progress)).await?;
-    Ok(dest)
-}
-
-/// Run the installer. The app should quit right after.
-pub fn run_installer(path: &PathBuf) -> Result<(), String> {
-    open::that_detached(path).map_err(|e| format!("Couldn't start the installer: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_release_feed() {
+        let v = serde_json::json!({ "version": "1.2.0", "notes": "New", "platforms": {} });
+        let info = parse(&v, "1.1.1").unwrap();
+        assert!(info.available && info.url.ends_with("/v1.2.0"));
+        assert!(!parse(&v, "1.2.0").unwrap().available);
+        assert!(parse(&serde_json::json!({ "message": "rate limit" }), "1.1.1").is_err());
+    }
 
     #[test]
     fn semver_compare() {

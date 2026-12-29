@@ -1,6 +1,6 @@
-// The first one is the default: plain white on dark, black on light.
+// The first one is the default, the gold of the game menus.
 export const ACCENTS = [
-  ['#e6e6e6', 'Neutral'], ['#7fb2e5', 'Blue'], ['#7cc49a', 'Green'], ['#e0b25c', 'Amber'], ['#e07a6a', 'Red'],
+  ['#edb94a', 'Gold'], ['#7fb2e5', 'Blue'], ['#7cc49a', 'Green'], ['#e07a6a', 'Red'], ['#e6e6e7', 'White'],
 ]
 
 /* Colors from older versions map to the nearest one that's left. */
@@ -8,7 +8,6 @@ export function currentAccent(saved) {
   const table = {
     '#38bdf8': '#7fb2e5', '#5ac8fa': '#7fb2e5', '#64d2ff': '#7fb2e5', '#3ea1d9': '#7fb2e5',
     '#34d399': '#7cc49a', '#30d158': '#7cc49a', '#71b06c': '#7cc49a',
-    '#fbbf24': '#e0b25c', '#ffd60a': '#e0b25c', '#eeb64d': '#e0b25c',
     '#fb7185': '#e07a6a', '#f87171': '#e07a6a', '#ff6482': '#e07a6a', '#e0503a': '#e07a6a', '#ef8fa5': '#e07a6a',
   }
   return ACCENTS.some(([hex]) => hex === saved) ? saved : table[saved] || ACCENTS[0][0]

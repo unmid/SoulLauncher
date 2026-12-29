@@ -6,7 +6,7 @@ import { IconPlus, IconGamepad, IconWarn, IconRocket, IconImport, IconLayers, Ic
 
 /* One category band: header + its Spaces as cards. Spaces can be dragged
    onto the band to join it; the header keeps rename/delete controls. */
-function CategoryBand({ cat, spaces, progress, play, openWizard, refresh, notify, onDropSpace, dragging }) {
+function CategoryBand({ cat, spaces, progress, play, openWizard, refresh, notify, social, onDropSpace, dragging }) {
   const [editing, setEditing] = useState(false)
   const [draftName, setDraftName] = useState(cat.name)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -104,6 +104,7 @@ function CategoryBand({ cat, spaces, progress, play, openWizard, refresh, notify
             onChanged={refresh}
             onDeleted={refresh}
             notify={notify}
+            social={social}
             draggable
           />
         ))}
@@ -128,7 +129,7 @@ function CategoryBand({ cat, spaces, progress, play, openWizard, refresh, notify
   )
 }
 
-export default function LibraryPage({ spaces, progress, play, openWizard, refreshSpaces, notify }) {
+export default function LibraryPage({ spaces, progress, play, openWizard, refreshSpaces, notify, social }) {
   const [importOpen, setImportOpen] = useState(false)
   const { closing: importClosing, close: closeImport } = useExit(() => setImportOpen(false))
   const [importWarn, setImportWarn] = useState(false)
@@ -290,6 +291,7 @@ export default function LibraryPage({ spaces, progress, play, openWizard, refres
           openWizard={openWizard}
           refresh={refresh}
           notify={notify}
+          social={social}
           onDropSpace={dropOnCategory}
           dragging={dragging}
         />
@@ -326,6 +328,7 @@ export default function LibraryPage({ spaces, progress, play, openWizard, refres
                 onChanged={refresh}
                 onDeleted={refresh}
                 notify={notify}
+                social={social}
                 draggable
               />
             ))}

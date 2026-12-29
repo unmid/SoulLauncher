@@ -13,6 +13,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-notification = "~2.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "multipart"] }
@@ -27,6 +28,12 @@ open = "5"
 keyring = { version = "3", features = ["windows-native"] }
 flate2 = "1"
 toml = "0.8"
+# cosmetics and friends: Epic's SDK is loaded at run time, ring is already in rustls
+libloading = "0.8"
+ring = "0.17"
+argon2 = "0.5"
+base64 = "0.22"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

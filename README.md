@@ -25,7 +25,8 @@ Windows SmartScreen will warn you once: the beta is not code-signed, so Windows 
 - **Installs itself.** Java, libraries, assets, natives, and loaders download and verify automatically. Progress shows on the Space card.
 - **Content browsing with version honesty.** Modrinth and CurseForge search resolves files for your exact Minecraft version and loader. When nothing compatible exists, it says so instead of quietly installing the wrong file.
 - **Modpacks become their own Space.** `.mrpack` and CurseForge zips install as a new Space instead of merging blindly into what you already had.
-- **Microsoft sign-in** through the official flow, plus offline accounts, skin preview/upload, and cape selection.
+- **Microsoft sign-in** through the official flow, plus offline accounts, skin preview/upload, a list of your old skins to change back to, and cape selection. Without internet your Spaces still start and your skin still shows.
+- **Cosmetics and friends.** 151 capes, hats, masks, wings, auras and badges, worn in Soul Client 1.8.9 and seen by everyone else who uses it. Official Minecraft capes are in the same Locker: everybody sees those, and a Soul cape goes over them for Soul Client players only. An hour of play earns 10 Soul Coins to buy them, for yourself or as a gift for a friend, and a daily wheel has a 0.1% chance of one that is not for sale. Friends see how long you have been online, what you play and your last games, can invite each other to servers, and can send each other a whole Space: the mod list travels, the files come from Modrinth and CurseForge. Requests, invites and the friend list are in the launcher, not in the game. Optional: works with a Microsoft account or an offline name and password, and is off until you turn it on.
 - **No telemetry.** No ads, no account required for offline play, everything stored locally under `%APPDATA%\SoulLauncher`.
 
 Exported Spaces use `.soulspace.json`. Log file: `%APPDATA%\SoulLauncher\logs\soul.log` (Settings → Logs shows it in-app).
@@ -38,12 +39,23 @@ Soul Launcher is a fork of [OpenLauncher](https://github.com/openlauncherteam/op
 
 **Soul Client 1.8.9** is this project's own PvP client, downloaded from the Home page with one click. It is made of:
 
-- `client/soul-mods/soul-client-189`, our own mod: title screen, HUD with an editor, zoom, 1.7 animations, Hypixel quick play and the FPS presets. Right Shift opens its menu in game.
+- `client/soul-mods/soul-client-189`, our own mod: title screen, HUD with an editor, zoom, look behind, 1.7 animations, motion blur, flat dropped items, hit color, Hypixel quick play and the FPS presets. Right Shift opens its menu in game.
 - Public Modrinth mods pinned to exact files: Argentum (the FPS engine, OpenGL only), Argentum Extras, Sarcio, Lomka, Ksyxis, Pylon and the Ornithe libraries.
 
-It runs on [Ornithe](https://ornithemc.net), a Fabric toolchain for old versions. The earlier Fabric packs for 1.20.1 and 1.21.x are still in the version menu.
+It runs on [Ornithe](https://ornithemc.net), a Fabric toolchain for old versions. The earlier Fabric packs for newer versions are no longer offered; Spaces made from them keep working.
 
 [`client/packs.json`](client/packs.json) is the list the launcher reads (`versions.json` and the `.zip` packs next to it are for launchers up to 1.0.1, keep them); each entry points at an `.mrpack` in `client/version-<id>/`. Rebuild them with `client/soul-client/build-soul-189.py` (1.8.9) and `build-soul-client.ps1` (the others).
+
+## Soul Online
+
+Cosmetics and friends run over [Epic Online Services](https://dev.epicgames.com/docs), without a server of our own. The code is in `src-tauri/src/social/`; the game talks to the launcher over a local socket. It gets a Minecraft session only when you switch accounts on its home screen.
+
+- **Nobody can pose as you.** Every card is signed with the key Mojang gives the owner of a Minecraft account. A card without a valid signature is ignored. Offline players sign with a key made from their name and password (Argon2id), and their UID is the fingerprint of that key: names can repeat, UIDs can't. There is no way to reset a password.
+- **Friends are added by UID** (shown on the Friends page) or by Minecraft name. Requests arrive while both players are online.
+- **A shared Space is only a list.** Mods are downloaded from Modrinth or CurseForge, never from the friend. The launcher still says to accept Spaces only from people you trust.
+- **Unlocks are kept on your PC.** Edited play time is reset, but without a server a changed client can still cheat. Nothing here has any value beyond looks.
+- `scripts/cosmetics.py` draws every cosmetic and writes `public/cosmetics/`, which the launcher, its core and the game all read.
+- Your own build needs an Epic product: put `EOS_PRODUCT_ID`, `EOS_CLIENT_ID`, `EOS_CLIENT_SECRET`, `EOS_SANDBOX_ID` and `EOS_DEPLOYMENT_ID` in `src-tauri/secrets.env` (never committed). Without them the pages say the feature isn't available.
 
 ## Mod checks
 
@@ -68,7 +80,7 @@ The workspace shares one version across the root `Cargo.toml`, `package.json`, a
 ```text
 src/                  React frontend (pages, components, icons, styles)
 src-tauri/            Rust backend (install, launch, accounts, content, sync)
-public/               fonts, icons, wallpapers
+public/               fonts, icons, moving backgrounds
 client/               Soul Client builds and manifests
 serverlist.json       live server list for the Servers page
 docs/                 website (GitHub Pages)
@@ -103,6 +115,10 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 - Approvers: [@unmid](https://github.com/unmid)
 
 [Privacy policy](PRIVACY.md)
+
+## Credits
+
+Paintings on capes come from the Open Access collection of The Metropolitan Museum of Art; see [`scripts/art/README.md`](scripts/art/README.md). The typeface is [Poppins](public/fonts/OFL.txt) (SIL Open Font License).
 
 ## License
 

@@ -27,10 +27,15 @@ pub struct Account {
     pub uuid: String,
     /// microsoft | offline
     pub kind: String,
-    #[serde(default)]
+    /// Never written to accounts.json or handed to the web page. Kept in the
+    /// Windows credential store until it runs out; get it from `fresh`.
+    #[serde(default, skip_serializing)]
     pub access_token: Option<String>,
     #[serde(default)]
     pub xuid: Option<String>,
+    /// Offline accounts with a password: who they are on Soul Online.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soul_id: Option<String>,
 }
 
 fn accounts_path(root: &PathBuf) -> PathBuf {
@@ -59,6 +64,50 @@ pub fn store_account(root: &PathBuf, updated: &Account) {
         }
         Ok(())
     });
+}
+
+/// Versions before 1.2.0 kept the Minecraft token in accounts.json. Writing
+/// the file again leaves it out, in the backup copy too.
+pub fn forget_saved_tokens(root: &PathBuf) {
+    if load_accounts(root).iter().any(|a| a.access_token.is_some()) {
+        let _ = modify_accounts(root, |_| Ok(()));
+    }
+}
+
+/// The sign-in server is down, which says nothing about the login itself.
+pub const OUTAGE: &str = "No internet, or the sign-in server is down. Your login is fine.";
+
+/// A Microsoft account with a usable Minecraft token. Renews it only when it
+/// has run out (after about a day), so a short outage goes unnoticed.
+/// One at a time: each renewal replaces the stored refresh token.
+pub async fn fresh(http: &reqwest::Client, root: &PathBuf, id: &str) -> Result<Account, String> {
+    static LAST_OUTAGE: tokio::sync::Mutex<Option<std::time::Instant>> = tokio::sync::Mutex::const_new(None);
+    let asked = std::time::Instant::now();
+    let mut outage = LAST_OUTAGE.lock().await;
+    let account = load_accounts(root).into_iter().find(|a| a.id == id).ok_or("Account not found")?;
+    #[cfg(debug_assertions)]
+    if crate::social::testing::dir().is_some() {
+        return Ok(account);
+    }
+    if let Some(token) = load_mc_token(&account.uuid) {
+        return Ok(Account { access_token: Some(token), ..account });
+    }
+    // Somebody else found out while we were waiting for our turn.
+    if outage.is_some_and(|t| t > asked) {
+        return Err(OUTAGE.into());
+    }
+    let fresh = match ms_refresh(http, &account).await {
+        Err(e) if e == OUTAGE => {
+            *outage = Some(std::time::Instant::now());
+            return Err(e);
+        }
+        r => r?,
+    };
+    if let Some(token) = &fresh.access_token {
+        store_mc_token(&fresh.uuid, token);
+    }
+    store_account(root, &fresh);
+    Ok(fresh)
 }
 
 // ---------------------------------------------------------------------------
@@ -97,6 +146,7 @@ pub fn create_offline_account(root: &PathBuf, name: &str) -> Result<Account, Str
         kind: "offline".into(),
         access_token: None,
         xuid: None,
+        soul_id: None,
     };
     // Adding the same offline name twice just selects the existing profile
     // instead of cluttering the list with identical accounts.
@@ -148,6 +198,7 @@ fn api_account_to_account(v: &Value) -> Result<Account, String> {
         kind: "microsoft".into(),
         access_token,
         xuid: v.get("xuid").and_then(|x| x.as_str()).map(|s| s.to_string()),
+        soul_id: None,
     })
 }
 
@@ -171,6 +222,58 @@ pub fn load_refresh_token(account_key: &str) -> Option<String> {
         .ok()?
         .get_password()
         .ok()
+}
+
+fn mc_token_entry(uuid: &str) -> Option<keyring::Entry> {
+    keyring::Entry::new(AUTH_KEYCHAIN_SERVICE, &format!("minecraft:{}", uuid.replace('-', ""))).ok()
+}
+
+fn store_mc_token(uuid: &str, token: &str) {
+    if let Some(entry) = mc_token_entry(uuid) {
+        // Bytes, not text: Windows would double the size and hit its limit.
+        if entry.set_secret(token.as_bytes()).is_err() {
+            let _ = entry.delete_credential();
+        }
+    }
+}
+
+fn load_mc_token(uuid: &str) -> Option<String> {
+    let token = String::from_utf8(mc_token_entry(uuid)?.get_secret().ok()?).ok()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    // Half an hour spare, so it doesn't run out while joining a server.
+    (token_end(&token)? > now + 1800).then_some(token)
+}
+
+fn offline_entry(soul_id: &str) -> Option<keyring::Entry> {
+    keyring::Entry::new(AUTH_KEYCHAIN_SERVICE, &format!("offline:{soul_id}")).ok()
+}
+
+/// The key made from an offline login. The password itself is never saved.
+pub fn store_offline_key(soul_id: &str, seed: &[u8]) -> Result<(), String> {
+    offline_entry(soul_id).and_then(|e| e.set_secret(seed).ok()).ok_or_else(|| "Windows couldn't save the login".into())
+}
+
+pub fn load_offline_key(soul_id: &str) -> Option<Vec<u8>> {
+    offline_entry(soul_id)?.get_secret().ok()
+}
+
+pub fn delete_offline_key(soul_id: &str) {
+    if let Some(entry) = offline_entry(soul_id) {
+        let _ = entry.delete_credential();
+    }
+}
+
+pub fn delete_mc_token(uuid: &str) {
+    if let Some(entry) = mc_token_entry(uuid) {
+        let _ = entry.delete_credential();
+    }
+}
+
+/// When a token runs out, in seconds since 1970. It says so itself.
+fn token_end(token: &str) -> Option<u64> {
+    use base64::Engine;
+    let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?.trim_end_matches('=')).ok()?;
+    serde_json::from_slice::<Value>(&body).ok()?["exp"].as_u64()
 }
 
 pub fn delete_refresh_token(account_key: &str) {
@@ -309,23 +412,36 @@ pub async fn ms_login(http: &reqwest::Client) -> Result<Account, String> {
             .and_then(|x| x.as_str())
             .map(|s| s.to_string());
     }
+    match &account.access_token {
+        Some(token) => store_mc_token(&account.uuid, token),
+        None => delete_mc_token(&account.uuid),
+    }
     Ok(account)
 }
 
-pub async fn ms_refresh(http: &reqwest::Client, account: &Account) -> Result<Account, String> {
+/// Ask for a renewed sign-in; a server hiccup gets two more tries.
+async fn renew(http: &reqwest::Client, base: &str, refresh_token: &str) -> Result<Value, String> {
+    for wait in [1, 3, 0] {
+        let sent = http
+            .post(format!("{base}/refresh"))
+            .headers(auth_headers())
+            .timeout(std::time::Duration::from_secs(20))
+            .json(&json!({ "refresh_token": refresh_token }))
+            .send()
+            .await;
+        match sent {
+            Ok(r) if r.status().is_success() => return r.json().await.map_err(|_| OUTAGE.to_string()),
+            Ok(r) if matches!(r.status().as_u16(), 400 | 401 | 403) => return Err("Your login has expired. Please sign in again.".into()),
+            _ => {}
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+    }
+    Err(OUTAGE.into())
+}
+
+async fn ms_refresh(http: &reqwest::Client, account: &Account) -> Result<Account, String> {
     let rt = load_refresh_token(&account.id).ok_or("No saved login for this account")?;
-    let v: Value = http
-        .post(format!("{AUTH_API_BASE}/refresh"))
-        .headers(auth_headers())
-        .json(&json!({ "refresh_token": rt }))
-        .send()
-        .await
-        .map_err(|e| format!("Auth service unreachable: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("Login expired, please sign in again ({e})"))?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
+    let v = renew(http, AUTH_API_BASE, &rt).await?;
 
     let mut updated = api_account_to_account(&v)?;
     updated.id = account.id.clone();
@@ -397,6 +513,52 @@ fn urldecode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers each request with the next status, then counts what came in.
+    async fn server(answers: &'static [&'static str]) -> (String, tokio::task::JoinHandle<usize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            for a in answers {
+                let (mut s, _) = l.accept().await.unwrap();
+                let _ = s.read(&mut [0; 4096]).await;
+                let _ = s.write_all(format!("HTTP/1.1 {a}\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{{\"ok\":true}}").as_bytes()).await;
+            }
+            answers.len()
+        });
+        (base, task)
+    }
+
+    #[tokio::test]
+    async fn an_outage_is_not_an_expired_login() {
+        let http = reqwest::Client::new();
+        let (base, _s) = server(&["502 Bad Gateway", "200 OK"]).await;
+        assert_eq!(renew(&http, &base, "x").await.unwrap()["ok"], true);
+        let (base, s) = server(&["502 Bad Gateway", "503 Busy", "502 Bad Gateway"]).await;
+        assert_eq!(renew(&http, &base, "x").await.unwrap_err(), OUTAGE);
+        assert_eq!(s.await.unwrap(), 3);
+        let (base, _s) = server(&["401 Unauthorized"]).await;
+        assert!(renew(&http, &base, "x").await.unwrap_err().contains("expired"));
+    }
+
+    #[test]
+    fn minecraft_token_is_kept_until_it_runs_out() {
+        use base64::Engine;
+        // A size like the real ones, in the real credential store.
+        let make = |exp: u64| {
+            let body = json!({ "exp": exp, "pad": "x".repeat(1000) }).to_string();
+            format!("h.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body))
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let id = format!("test-{}", uuid::Uuid::new_v4());
+        store_mc_token(&id, &make(now + 80_000));
+        assert_eq!(load_mc_token(&id), Some(make(now + 80_000)));
+        store_mc_token(&id, &make(now + 60));
+        assert_eq!(load_mc_token(&id), None);
+        delete_mc_token(&id);
+        assert_eq!(token_end("not a token"), None);
+    }
 
     #[test]
     fn offline_uuid_is_java_v3_style() {

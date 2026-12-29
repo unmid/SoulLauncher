@@ -3,6 +3,7 @@ package dev.soulclient.pvp.mixin;
 import dev.soulclient.pvp.Cfg;
 import dev.soulclient.pvp.SoulPvp;
 import dev.soulclient.pvp.hud.Overlay;
+import dev.soulclient.pvp.hypixel.Game;
 import dev.soulclient.pvp.ui.Draw;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GameGui;
@@ -19,6 +20,13 @@ abstract class GameGuiMixin {
 	@Inject(method = "render", at = @At("TAIL"))
 	private void soul$hud(float tickDelta, CallbackInfo ci) {
 		SoulPvp.renderHud(Minecraft.getInstance());
+	}
+
+	@Inject(method = "setTitles", at = @At("HEAD"))
+	private void soul$title(String title, String subtitle, int in, int stay, int out, CallbackInfo ci) {
+		if (title != null || subtitle != null) {
+			Game.onTitle(title, subtitle);
+		}
 	}
 
 	@Inject(method = "hasCrosshair", at = @At("RETURN"), cancellable = true)

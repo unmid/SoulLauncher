@@ -43,7 +43,7 @@ public final class McData implements HudData {
 	public boolean use() { return mc.options.useKey.isPressed(); }
 
 	/** Slot 0 is the helmet for the HUD; Minecraft counts from the boots. */
-	static ItemStack armor(int slot) {
+	public static ItemStack armor(int slot) {
 		return Minecraft.getInstance().player.inventory.getArmor(3 - slot);
 	}
 

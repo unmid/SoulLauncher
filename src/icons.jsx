@@ -3,6 +3,7 @@
 // software loader logos + Minecraft block art stay as image assets below.
 import { useState } from 'react'
 import {
+  Gift,
   House, Layers, Server, User, Zap, Newspaper, Settings, CloudDownload,
   KeyRound, ArrowLeft, Play, Pause, Plus, Pencil, Copy, Trash, Search, X,
   Check, Folder, Download, Upload, Import, Share2, EllipsisVertical, Clock,
@@ -72,6 +73,7 @@ export const IconExternal = L(ExternalLink)
 export const IconRefresh = L(RefreshCw)
 export const IconCube = L(Package)
 export const IconPlayers = L(Users)
+export const IconGift = L(Gift)
 export const IconSignal = L(Signal)
 export const IconInfo = L(Info)
 export const IconWarn = L(TriangleAlert)
@@ -176,7 +178,7 @@ export const LoaderMark = Object.fromEntries(
 )
 
 export const LOADER_META = {
-  soul: { label: 'Soul Client', desc: '1.8.9 PvP client, or 1.20 and 1.21 packs' },
+  soul: { label: 'Soul Client', desc: '1.8.9 for PvP' },
   vanilla: { label: 'Vanilla', desc: 'Pure Minecraft, zero extras' },
   fabric: { label: 'Fabric', desc: 'Lightweight modding, fast updates' },
   legacyfabric: { label: 'Legacy Fabric', desc: 'Fabric for 1.13.2 and older' },

@@ -1,4 +1,4 @@
-﻿//! Soul Client — the launcher's own tuned FPS client.
+//! Soul Client — the launcher's own tuned FPS client.
 //!
 //! A Soul Client release is a zip in this very repo, e.g.
 //!   client/version-26.2/soul-client-26-2.zip
@@ -433,6 +433,7 @@ async fn install_mrpack(
     space: &Space,
     archive: &PathBuf,
     emit: std::sync::Arc<dyn Fn(&str, String, u64, u64) + Send + Sync>,
+    extra: Vec<spaces::ExportMod>,
 ) {
     let label = space.name.clone();
     let fail = |message: String| {
@@ -452,7 +453,7 @@ async fn install_mrpack(
     let progress: std::sync::Arc<dyn Fn(u64, u64) + Send + Sync> = std::sync::Arc::new(move |done, total| {
         progress_emit("files", format!("Setting up {progress_label}"), done, total)
     });
-    let result = crate::modpack::install_plan_files(root, http, &space.id, &plan, progress).await;
+    let result = crate::modpack::install_plan_files(root, http.clone(), &space.id, &plan, progress).await;
     let mut records = crate::modpack::records_for_plan(&plan);
     plan.cleanup();
     if let Err(e) = result {
@@ -470,7 +471,69 @@ async fn install_mrpack(
         Ok(())
     });
     crate::record_log(app, root, "info", "soulclient", &format!("{label} ready ({count} mods)"));
+    if !extra.is_empty() {
+        // Mods a friend added to theirs.
+        return crate::add_shared_mods(app, &http, root, space, extra).await;
+    }
     emit("ready", format!("{label} is ready — press Play"), 0, 0);
+}
+
+/// Our own mod in 1.8.9 Spaces, e.g. "soul-client-189-1.1.0+mc1.8.9.jar".
+const CLIENT_JAR: &str = "soul-client-189-";
+
+fn client_version(file_name: &str) -> Option<&str> {
+    file_name.strip_prefix(CLIENT_JAR)?.split('+').next()
+}
+
+/// Bring an existing 1.8.9 Space to the client that ships with this launcher,
+/// so new features don't need a new Space. Returns the new version, if changed.
+pub fn refresh_client(app: &tauri::AppHandle, root: &PathBuf, space: &Space) -> Result<Option<String>, String> {
+    match bundled_pack(app, "1.8.9") {
+        Some(pack) => refresh_from(&pack, root, space),
+        None => Ok(None),
+    }
+}
+
+fn refresh_from(pack: &PathBuf, root: &PathBuf, space: &Space) -> Result<Option<String>, String> {
+    let mods = spaces::space_mods_dir(root, &space.id);
+    // Our mod comes with the pack's own files, so it isn't in the Space's list.
+    let mut on_disk = std::fs::read_dir(&mods).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    let Some(old) = on_disk.find(|n| n.starts_with(CLIENT_JAR) && n.ends_with(".jar")) else {
+        return Ok(None);
+    };
+    let file = std::fs::File::open(pack).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
+    let Some(entry) = zip.file_names().find(|n| n.starts_with(&format!("overrides/mods/{CLIENT_JAR}"))).map(String::from) else {
+        return Ok(None);
+    };
+    let new = entry.rsplit('/').next().unwrap_or_default().to_string();
+    let (Some(have), Some(offered)) = (client_version(&old), client_version(&new)) else { return Ok(None) };
+    match crate::modmeta::newer(offered, have) {
+        std::cmp::Ordering::Less => return Ok(None),
+        // The same version can still be another build of it.
+        std::cmp::Ordering::Equal => {
+            let have = std::fs::metadata(mods.join(&old)).map_err(|e| e.to_string())?.len();
+            if zip.by_name(&entry).map_err(|e| e.to_string())?.size() == have {
+                return Ok(None);
+            }
+        }
+        std::cmp::Ordering::Greater => {}
+    }
+    let offered = offered.to_string();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut zip.by_name(&entry).map_err(|e| e.to_string())?, &mut bytes).map_err(|e| e.to_string())?;
+    let part = mods.join(format!("{new}.part"));
+    std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
+    // Two copies of the client crash the game: the old one goes first.
+    match std::fs::remove_file(mods.join(&old)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e.to_string());
+        }
+        _ => {}
+    }
+    std::fs::rename(&part, mods.join(&new)).map_err(|e| e.to_string())?;
+    Ok(Some(offered))
 }
 
 /// Create the Space for a Soul Client install, then fill it in the
@@ -481,6 +544,7 @@ pub async fn install(
     http: reqwest::Client,
     root: PathBuf,
     version: &str,
+    extra: Vec<spaces::ExportMod>,
 ) -> Result<Space, String> {
     use tauri::Emitter;
     let versions = fetch_versions(&http, &root).await?;
@@ -590,7 +654,7 @@ pub async fn install(
                 );
             }
         });
-    tauri::async_runtime::spawn(client_install_worker(app, http, root, space.clone(), entry, zip_url, archive_path, download_emit, local_zip));
+    tauri::async_runtime::spawn(client_install_worker(app, http, root, space.clone(), entry, zip_url, archive_path, download_emit, local_zip, extra));
     Ok(space)
 }
 
@@ -604,6 +668,7 @@ async fn client_install_worker(
     archive_path: PathBuf,
     download_emit: std::sync::Arc<dyn Fn(&str, String, u64, u64) + Send + Sync>,
     local_zip: Option<PathBuf>,
+    extra: Vec<spaces::ExportMod>,
 ) {
     use tauri::Emitter;
     let sid = space.id.clone();
@@ -639,7 +704,7 @@ async fn client_install_worker(
     }
 
     if is_mrpack(&archive_path) {
-        install_mrpack(&app, http, &root, &space, &archive_path, download_emit).await;
+        install_mrpack(&app, http, &root, &space, &archive_path, download_emit, extra).await;
         return;
     }
 
@@ -744,6 +809,32 @@ async fn client_install_worker(
 mod tests {
     use super::*;
 
+    #[test]
+    fn old_spaces_get_the_shipped_client() {
+        let root = std::env::temp_dir().join(format!("soul-refresh-{}", uuid::Uuid::new_v4()));
+        let pack = PathBuf::from("../client/version-1.8.9/soul-client-1-8-9.mrpack");
+        let old = "soul-client-189-1.0.0+mc1.8.9.jar";
+        let space: Space = serde_json::from_value(serde_json::json!({
+            "id": "s", "name": "PvP", "icon": "", "color": "", "mcVersion": "1.8.9", "loader": "ornithe", "createdAt": 0,
+            "mods": [{ "projectId": "soul:1.8.9:argentum-1.3.2.jar", "title": "Argentum", "fileName": "argentum-1.3.2.jar" }],
+        }))
+        .unwrap();
+        let mods = spaces::space_mods_dir(&root, "s");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join(old), "old").unwrap();
+        std::fs::write(mods.join("mine.jar"), "mine").unwrap();
+
+        let version = refresh_from(&pack, &root, &space).unwrap().expect("1.0.0 is old");
+        let new = format!("soul-client-189-{version}+mc1.8.9.jar");
+        assert!(!mods.join(old).exists() && mods.join(&new).metadata().unwrap().len() > 100_000);
+        assert_eq!(std::fs::read(mods.join("mine.jar")).unwrap(), b"mine");
+        assert_eq!(refresh_from(&pack, &root, &space).unwrap(), None);
+        std::fs::write(mods.join(&new), "another build of the same version").unwrap();
+        assert_eq!(refresh_from(&pack, &root, &space).unwrap(), Some(version));
+        assert!(mods.join(&new).metadata().unwrap().len() > 100_000);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn test_mod(project_id: &str, title: &str) -> SoulMod {
         SoulMod {
             source: "modrinth".into(),
@@ -755,8 +846,8 @@ mod tests {
     #[test]
     fn bundled_versions_parse_and_merge() {
         let bundled = parse_versions(BUNDLED_VERSIONS);
-        assert!(bundled.len() >= 4, "expected the shipped client builds, got {}", bundled.len());
-        assert!(bundled.iter().any(|v| v.mc_version == "1.21.1"));
+        let ids: Vec<_> = bundled.iter().map(|v| v.mc_version.as_str()).collect();
+        assert_eq!(ids, ["1.8.9"], "the client the launcher offers");
         assert!(bundled.iter().all(|v| v.zip.starts_with("client/version-")));
 
         // malformed input never kills the list

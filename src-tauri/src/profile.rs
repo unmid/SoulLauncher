@@ -1,12 +1,12 @@
 //! Mojang profile: skins + capes for Microsoft accounts.
 //! Uses the official Player Services API with the account's Minecraft token.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const SERVICES: &str = "https://api.minecraftservices.com";
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkinInfo {
     pub id: String,
@@ -15,18 +15,19 @@ pub struct SkinInfo {
     pub active: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapeInfo {
     pub id: String,
     pub state: String,
     pub alias: String,
     pub active: bool,
+    /// data: URL of its picture
     pub url: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ProfileInfo {
     pub name: String,
     pub skins: Vec<SkinInfo>,
@@ -34,6 +35,14 @@ pub struct ProfileInfo {
     /// data: URL of the active skin texture (for the 3D preview)
     pub active_skin_data: String,
     pub active_cape_url: String,
+    /// From this PC, because Mojang can't be reached.
+    pub saved: bool,
+}
+
+impl ProfileInfo {
+    pub fn slim(&self) -> bool {
+        self.skins.iter().find(|s| s.active).is_some_and(|s| s.variant.eq_ignore_ascii_case("slim"))
+    }
 }
 
 async fn get_profile(http: &reqwest::Client, token: &str) -> Result<Value, String> {
@@ -81,7 +90,7 @@ pub async fn profile(http: &reqwest::Client, token: &str) -> Result<ProfileInfo,
     // https (webview CSP only allows https + data: images).
     let https = |u: Option<&str>| u.unwrap_or("").replace("http://", "https://");
 
-    let capes: Vec<CapeInfo> = v
+    let mut capes: Vec<CapeInfo> = v
         .get("capes")
         .and_then(|x| x.as_array())
         .cloned()
@@ -108,17 +117,14 @@ pub async fn profile(http: &reqwest::Client, token: &str) -> Result<ProfileInfo,
         .and_then(|s| s.get("url"))
         .and_then(|x| x.as_str())
         .map(|s| s.to_string());
-    let active_cape_url = https(
-        v.get("capes")
-            .and_then(|x| x.as_array())
-            .and_then(|a| {
-                a.iter()
-                    .find(|c| c.get("state").and_then(|x| x.as_str()) == Some("ACTIVE"))
-                    .or_else(|| a.first())
-            })
-            .and_then(|c| c.get("url"))
-            .and_then(|x| x.as_str()),
-    );
+    // Pictures instead of links, so they still show without internet.
+    let pictures = futures_util::future::join_all(capes.iter().map(|c| crate::remote::fetch_bytes_b64(http, &c.url))).await;
+    for (cape, picture) in capes.iter_mut().zip(pictures) {
+        if let Ok(b) = picture {
+            cape.url = format!("data:image/png;base64,{b}");
+        }
+    }
+    let active_cape_url = capes.iter().find(|c| c.active).map(|c| c.url.clone()).unwrap_or_default();
 
     let active_skin_data = match active_skin_url {
         Some(u) => crate::remote::fetch_bytes_b64(http, &u)
@@ -134,6 +140,7 @@ pub async fn profile(http: &reqwest::Client, token: &str) -> Result<ProfileInfo,
         capes,
         active_skin_data,
         active_cape_url,
+        saved: false,
     })
 }
 

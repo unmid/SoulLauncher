@@ -6,12 +6,10 @@ import dev.soulclient.hud.core.HudModule;
 import dev.soulclient.hud.core.HudStyle;
 import dev.soulclient.hud.core.SoulHudApi;
 import dev.soulclient.pvp.Combat;
+import dev.soulclient.pvp.Mc;
 import dev.soulclient.pvp.Movement;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.resource.language.I18n;
-import net.minecraft.entity.living.effect.StatusEffect;
-import net.minecraft.entity.living.effect.StatusEffectInstance;
-import net.minecraft.item.BlockItem;
+import dev.soulclient.pvp.hypixel.Game;
+import dev.soulclient.pvp.soul.Link;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -24,7 +22,27 @@ public final class PvpModules {
 	private PvpModules() {
 	}
 
-	public static HudModule[] all() {
+	/** Adds them to the shared ones, with our own places for everything. */
+	public static void register() {
+		SoulHudApi.register(all());
+		// Counters stack in the top left. Armor sits by the hotbar, because servers
+		// fill the right side with a scoreboard.
+		for (HudModule m : SoulHudApi.modules()) {
+			switch (m.id) {
+				case "watermark": m.defaults(false, 4, 236); break;
+				case "fps": m.defaults(true, 4, 4); break;
+				case "cps": m.defaults(true, 4, 22); break;
+				case "ping": m.defaults(true, 4, 40); break;
+				case "coords": m.defaults(true, 4, 58); break;
+				case "server": m.defaults(false, 4, 218); break;
+				case "armor": m.defaults(true, -80, -4); break;
+				default:
+			}
+		}
+		HudStyle.accentIndex = 6; // grey labels, white values; the saved choice wins
+	}
+
+	private static HudModule[] all() {
 		return new HudModule[]{
 				new Line("sprint", "Sprint Status", "Sprint or sneak toggled", true, 4, -4, null) {
 					String value() {
@@ -36,28 +54,44 @@ public final class PvpModules {
 						return Combat.combo() < 2 ? null : Integer.toString(Combat.combo());
 					}
 				},
-				new Line("reach", "Reach Display", "Distance of your last hit", false, 4, 128, "REACH") {
+				new Line("reach", "Reach Display", "Distance of your last hit", false, 4, 146, "REACH") {
 					String value() {
 						return Combat.lastReach() <= 0 ? null : String.format(java.util.Locale.ROOT, "%.2f", Combat.lastReach());
 					}
 				},
-				new Line("speed", "Speed", "Blocks per second", false, 4, 146, "BPS") {
+				new Line("speed", "Speed", "Blocks per second", false, 4, 164, "BPS") {
 					String value() {
 						return String.format(java.util.Locale.ROOT, "%.1f", Movement.speed());
 					}
 				},
-				new Line("memory", "Memory", "How much RAM the game uses", false, 4, 164, "RAM") {
+				new Line("memory", "Memory", "How much RAM the game uses", false, 4, 182, "RAM") {
 					String value() {
 						Runtime r = Runtime.getRuntime();
 						return (r.totalMemory() - r.freeMemory()) * 100 / r.maxMemory() + "%";
 					}
 				},
+				new Line("game", "Game Info", "Mode and map, from the scoreboard", false, 4, 200, null) {
+					String value() {
+						return Game.name().isEmpty() ? null : Game.map().isEmpty() ? Game.name() : Game.name() + " \u00b7 " + Game.map();
+					}
+				},
+				new Line("session", "Session Stats", "Wins, losses and kills since you started", true, 4, 128, "SESSION") {
+					String value() {
+						return Game.session();
+					}
+				},
+				new Line("clock", "Clock", "Time of day", false, 4, 254, null) {
+					String value() {
+						return new java.text.SimpleDateFormat("HH:mm").format(new java.util.Date());
+					}
+				},
+				new Line("playtime", "Play Time", "How long you played today", false, 4, 272, "TODAY") {
+					String value() {
+						return Link.state().on ? Link.span(Link.state().today) : null;
+					}
+				},
 				new Potions(), new Held(), new Resources(),
 		};
-	}
-
-	private static Minecraft mc() {
-		return Minecraft.getInstance();
 	}
 
 	/** One line of text; null hides it, except in the layout editor. */
@@ -72,7 +106,7 @@ public final class PvpModules {
 		abstract String value();
 
 		private String shown() {
-			String v = mc().player == null ? null : value();
+			String v = !Mc.inGame() ? null : value();
 			return v == null && SoulHudApi.editing ? (label == null ? name : "0") : v;
 		}
 
@@ -94,25 +128,12 @@ public final class PvpModules {
 	}
 
 	private static final class Potions extends HudModule {
-		private static final String[] ROMAN = {"", " II", " III", " IV", " V", " VI", " VII", " VIII", " IX", " X"};
-
 		Potions() {
 			super("potions", "Potion Effects", "Active effects and time left", true, -4, 4);
 		}
 
 		private static List<String[]> rows() {
-			List<String[]> out = new ArrayList<>();
-			if (mc().player != null) {
-				for (StatusEffectInstance e : mc().player.getStatusEffects()) {
-					StatusEffect type = StatusEffect.BY_ID[e.getId()];
-					if (type == null) {
-						continue;
-					}
-					int amp = e.getAmplifier();
-					String level = amp >= 0 && amp < ROMAN.length ? ROMAN[amp] : " " + (amp + 1);
-					out.add(new String[]{I18n.translate(e.getName()) + level, StatusEffect.getDurationString(e), String.valueOf(0xFF000000 | type.getPotionColor())});
-				}
-			}
+			List<String[]> out = Mc.inGame() ? Mc.effects() : new ArrayList<>();
 			if (out.isEmpty() && SoulHudApi.editing) {
 				out.add(new String[]{"Speed II", "1:30", String.valueOf(0xFF7CAFC6)});
 			}
@@ -177,21 +198,11 @@ public final class PvpModules {
 			int ix = x + PAD;
 			for (ItemStack s : items()) {
 				String c = count(s);
-				McGfx.item(s, ix, y + PAD / 2);
+				Mc.item(s, ix, y + PAD / 2);
 				g.text(c, ix + 18, y + 6, HudStyle.TEXT, HudStyle.shadow);
 				ix += 18 + g.width(c) + 6;
 			}
 		}
-	}
-
-	private static int count(Item item, int meta) {
-		int n = 0;
-		for (ItemStack s : mc().player.inventory.items) {
-			if (s != null && s.getItem() == item && (meta < 0 || s.getMetadata() == meta)) {
-				n += s.size;
-			}
-		}
-		return n;
 	}
 
 	private static final class Held extends ItemRow {
@@ -202,7 +213,7 @@ public final class PvpModules {
 		@Override
 		List<ItemStack> items() {
 			List<ItemStack> out = new ArrayList<>(1);
-			ItemStack s = mc().player == null ? null : mc().player.inventory.getSelectedItem();
+			ItemStack s = Mc.inGame() ? Mc.held() : null;
 			if (s != null && count(s) != null) {
 				out.add(s.getItem() == Items.BOW ? new ItemStack(Items.ARROW) : s);
 			} else if (s == null && SoulHudApi.editing) {
@@ -214,12 +225,13 @@ public final class PvpModules {
 		@Override
 		String count(ItemStack s) {
 			if (s.getItem() == Items.BOW || s.getItem() == Items.ARROW) {
-				return Integer.toString(mc().player == null ? 0 : PvpModules.count(Items.ARROW, -1));
+				return Integer.toString(!Mc.inGame() ? 0 : Mc.count(Items.ARROW));
 			}
 			if (s.isDamageable()) {
 				return Integer.toString(s.getMaxDamage() - s.getDamage());
 			}
-			return s.getItem() instanceof BlockItem || s.getMaxSize() > 1 ? Integer.toString(PvpModules.count(s.getItem(), s.getMetadata())) : null;
+			int same = Mc.countSame(s);
+			return same < 0 ? null : Integer.toString(same);
 		}
 	}
 
@@ -235,7 +247,7 @@ public final class PvpModules {
 		List<ItemStack> items() {
 			List<ItemStack> out = new ArrayList<>();
 			for (Item i : KINDS) {
-				if (SoulHudApi.editing || mc().player != null && PvpModules.count(i, -1) > 0) {
+				if (SoulHudApi.editing || Mc.inGame() && Mc.count(i) > 0) {
 					out.add(new ItemStack(i));
 				}
 			}
@@ -244,7 +256,7 @@ public final class PvpModules {
 
 		@Override
 		String count(ItemStack s) {
-			return Integer.toString(mc().player == null ? 0 : PvpModules.count(s.getItem(), -1));
+			return Integer.toString(!Mc.inGame() ? 0 : Mc.count(s.getItem()));
 		}
 	}
 }
